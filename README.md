@@ -737,8 +737,8 @@ A day before Premium ends, users get "⏰ Your Premium ends tomorrow — renew �
 ### Better broadcasts
 Reply `/broadcast` to any message. The panel shows a preview and lets you add URL buttons (`Text - https://link`, one row per line, `|` between buttons), pin the message in every chat, send silently, **send now** with a live progress bar and ⏹ Stop button, or **schedule** it (`+2h`, `18:30`, `tomorrow 9:00`, `2026-12-25 10:00`). `/broadcasts` lists scheduled ones. Scheduled and interrupted broadcasts survive restarts and continue where they stopped. Banned users are skipped; users who blocked the bot are counted but no longer deleted from the database. Keep the original message until a scheduled broadcast has been sent.
 
-### Daily database backup
-Every day after `BACKUP_HOUR` the bot sends a `.zip` with every collection (MongoDB Extended JSON) to the log channel (or the admin if there's no log channel). `/backup` sends one to you now; `/backup sessions` also includes login sessions. Sessions are **not** included by default, because anyone with them can use those Telegram accounts. Restore: unzip, then `mongoimport --uri "MONGO_URI/DB_NAME" --collection users --file users.json` for each file.
+### Database backup (manual)
+`/backup` (admin) sends a `.zip` with every collection (MongoDB Extended JSON) to you; `/backup sessions` also includes login sessions. Sessions are **not** included by default, because anyone with them can use those Telegram accounts. Restore: unzip, then `mongoimport --uri "MONGO_URI/DB_NAME" --collection users --file users.json` for each file.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -747,7 +747,4 @@ Every day after `BACKUP_HOUR` the bot sends a `.zip` with every collection (Mong
 | `MAX_SYNCS_PER_USER` | `3` | Auto-syncs per Premium user |
 | `MAX_CONCURRENT_SYNCS` | `2` | Sync passes running at the same time |
 | `EXPIRY_REMINDERS` | `true` | Premium expiry reminders |
-| `DAILY_BACKUP` | `true` | Daily backup to the log channel |
-| `BACKUP_HOUR` | `3` | Local hour after which the daily backup is sent |
-| `BACKUP_INCLUDE_SESSIONS` | `false` | Include login sessions in daily backups (keep the log channel private!) |
-| `TZ_OFFSET_MINUTES` | `330` | Your time zone for backups and broadcast scheduling (330 = India) |
+| `TZ_OFFSET_MINUTES` | `330` | Your time zone for broadcast scheduling and backup file names (330 = India) |

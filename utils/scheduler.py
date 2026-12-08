@@ -2,7 +2,6 @@
 Background tasks started once when the bot starts:
 
 * Premium expiry reminders (a day before, and when it has ended)
-* Daily database backup to the log channel
 * Scheduled broadcasts
 * Auto-sync passes
 """
@@ -16,7 +15,6 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from config import is_admin
 from database.db import db
-from utils import backup
 
 EXPIRY_REMINDERS = os.environ.get("EXPIRY_REMINDERS", "true").lower() in ("1", "true", "yes", "on")
 _tasks = []
@@ -89,19 +87,6 @@ async def _expiry_loop(client):
         await asyncio.sleep(1800)
 
 
-async def _backup_loop(client):
-    await asyncio.sleep(120)
-    while True:
-        try:
-            if await backup.daily_backup_due():
-                await backup.mark_backup_done()  # mark first: a failing backup must not retry every 10 min
-                await backup.send_backup(client, include_sessions=backup.BACKUP_INCLUDE_SESSIONS)
-                print("[BACKUP] Daily backup sent")
-        except Exception as e:
-            print(f"[BACKUP] failed: {e!r}")
-        await asyncio.sleep(600)
-
-
 async def _broadcast_loop(client):
     from IdFinderPro.broadcast import run_due_broadcasts
     await asyncio.sleep(30)
@@ -117,8 +102,7 @@ def start(client):
     from utils import syncer
     if _tasks:
         return
-    for coro in (_expiry_loop(client), _backup_loop(client), _broadcast_loop(client), syncer.sync_loop(client)):
+    for coro in (_expiry_loop(client), _broadcast_loop(client), syncer.sync_loop(client)):
         _tasks.append(asyncio.create_task(coro))
-    print(f"[SCHEDULER] Reminders {'on' if EXPIRY_REMINDERS else 'off'} · daily backup "
-          f"{f'at {backup.BACKUP_HOUR:02d}:00' if backup.DAILY_BACKUP else 'off'} · auto-sync every "
+    print(f"[SCHEDULER] Reminders {'on' if EXPIRY_REMINDERS else 'off'} · auto-sync every "
           f"{syncer.SYNC_INTERVAL // 60} min")

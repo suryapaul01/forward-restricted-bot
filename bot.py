@@ -148,7 +148,7 @@ class Bot(Client):
         from utils import watchdog, scheduler
         from utils.downloader import resume_saved_jobs
         watchdog.start(self)
-        scheduler.start(self)                       # reminders, backups, broadcasts, auto-sync
+        scheduler.start(self)                       # reminders, broadcasts, auto-sync
         asyncio.create_task(resume_saved_jobs(self))  # batches interrupted by a restart
 
         print('=' * 50)

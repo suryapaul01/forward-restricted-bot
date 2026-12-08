@@ -361,7 +361,18 @@ async def _admin_only(query):
     return False
 
 
-@Client.on_callback_query()
+# Only the buttons handled below. Never use a catch-all here: pyrofork loads
+# plugin files in file-system order (random on Linux), and a catch-all would
+# swallow the buttons of every plugin loaded after this one.
+START_BUTTONS = (
+    r"^(?:(?:check_joined|start|my_status|open_settings|help|download_help|premium_help|"
+    r"commands_help|login_info|premium_info|premium_select_plan|admin_panel|admin_globalconfig|"
+    r"admin_forcesub|admin_upi|admin_stats)$|premium_payment_|premium_inr_|premium_plan_|"
+    r"premium_usd_|copy_amount_)"
+)
+
+
+@Client.on_callback_query(filters.regex(START_BUTTONS))
 async def callback_handler(client: Client, query: CallbackQuery):
     data = query.data or ""
     user_id = query.from_user.id
@@ -616,7 +627,12 @@ async def _join_invite(client, message, invite_link):
             pass
 
 
-@Client.on_message(filters.text & filters.private & filters.incoming)
+# Only messages with a Telegram link and never commands, so this handler can't
+# swallow the commands of other plugins (plugin load order is random on Linux).
+LINK_FILTER = filters.regex(r"(?i)(?:t|telegram)\.(?:me|dog)/") & ~filters.regex(r"^/")
+
+
+@Client.on_message(filters.text & filters.private & filters.incoming & LINK_FILTER)
 async def save(client: Client, message: Message):
     text = message.text or ""
     if text.startswith("/"):

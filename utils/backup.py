@@ -1,6 +1,6 @@
 """
 Database backup: every collection exported as MongoDB Extended JSON
-(one document per line) inside a .zip, sent to the log channel.
+(one document per line) inside a .zip, sent on demand with the admin /backup command.
 
 Restore one collection with:
     mongoimport --uri "MONGO_URI/DB_NAME" --collection users --file users.json
@@ -24,9 +24,6 @@ from utils.rich import fmt_size
 
 TZ_OFFSET_MINUTES = int(os.environ.get("TZ_OFFSET_MINUTES", "330"))  # 330 = India (UTC+5:30)
 LOCAL_TZ = timezone(timedelta(minutes=TZ_OFFSET_MINUTES))
-DAILY_BACKUP = os.environ.get("DAILY_BACKUP", "true").lower() in ("1", "true", "yes", "on")
-BACKUP_HOUR = int(os.environ.get("BACKUP_HOUR", "3"))  # local time
-BACKUP_INCLUDE_SESSIONS = os.environ.get("BACKUP_INCLUDE_SESSIONS", "false").lower() in ("1", "true", "yes", "on")
 
 
 def now_local():
@@ -59,7 +56,7 @@ async def build_backup(include_sessions=False):
     return buffer, counts
 
 
-async def send_backup(client, chat_id=None, include_sessions=False, reason="Daily backup"):
+async def send_backup(client, chat_id=None, include_sessions=False, reason="Backup"):
     chat_id = chat_id or LOG_CHANNEL_ID or ADMINS
     started = time.time()
     data, counts = await build_backup(include_sessions)
@@ -71,16 +68,3 @@ async def send_backup(client, chat_id=None, include_sessions=False, reason="Dail
                f"♻️ Restore: unzip, then <code>mongoimport --uri URI/DB --collection NAME --file NAME.json</code>"
                "</blockquote>")
     return await client.send_document(chat_id, data, file_name=data.name, caption=caption)
-
-
-async def daily_backup_due():
-    if not DAILY_BACKUP:
-        return False
-    local = now_local()
-    if local.hour < BACKUP_HOUR:
-        return False
-    return await db.get_global_setting("last_backup_date") != local.strftime("%Y-%m-%d")
-
-
-async def mark_backup_done():
-    await db.set_global_setting("last_backup_date", now_local().strftime("%Y-%m-%d"))
