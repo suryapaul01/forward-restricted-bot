@@ -19,6 +19,7 @@ from IdFinderPro.strings import HELP_TXT, DOWNLOAD_HELP, PREMIUM_HELP, COMMANDS_
 from utils.links import parse_post_link, find_invite_link, LinkError
 from utils.rich import esc, celebrate, fmt_time, table
 from utils import downloader
+from utils.clock import fmt_dt, seconds_to_midnight, today_str
 
 PLAN_DAYS = {"1day": 1, "7day": 7, "30day": 30}
 
@@ -203,14 +204,13 @@ async def start_screen(user):
 async def status_screen(user_id):
     is_premium_user, used, limit_text, logged_in = await _plan_info(user_id)
     record = await db.get_user(user_id) or {}
-    reset_in = (datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-                + timedelta(days=1) - datetime.now()).total_seconds()
+    reset_in = seconds_to_midnight()
     referrals = int(record.get('referrals') or 0)
     queued = await db.queue_count(user_id)
     rows = [("Plan", "Premium" if is_premium_user else "Free")]
     if is_premium_user:
         expiry = record.get('premium_expiry')
-        rows.append(("Ends", f"{datetime.fromtimestamp(expiry):%d %b %Y}" if expiry else "Never"))
+        rows.append(("Ends", fmt_dt(expiry, "%d %b %Y") if expiry else "Never"))
     rows += [
         ("Today", f"{used} / {limit_text}"),
         ("Resets in", fmt_time(reset_in)),
@@ -250,7 +250,7 @@ async def premium_screen(user_id):
     if is_premium_user:
         record = await db.get_user(user_id) or {}
         expiry = record.get('premium_expiry')
-        ends = f"{datetime.fromtimestamp(expiry):%d %b %Y, %H:%M}" if expiry else "never (lifetime)"
+        ends = fmt_dt(expiry) if expiry else "never (lifetime)"
         text = ("💎 **You have Premium!**\n"
                 f"<blockquote>⏳ Ends: <b>{ends}</b>\n📥 Today: {used} downloads (unlimited)\n"
                 "🎁 Share days with a friend: <code>/gift USER_ID DAYS</code></blockquote>\n"
@@ -618,7 +618,7 @@ async def callback_handler(client: Client, query: CallbackQuery):
             premium = len(await db.get_all_premium_users())
             logged_in = await db.col.count_documents({'session': {'$nin': [None, '']}})
             referred = await db.col.count_documents({'referred_by': {'$ne': None}})
-            today = str(datetime.now().date())
+            today = today_str()
             active_today = await db.col.count_documents({'last_download_date': today, 'downloads_today': {'$gt': 0}})
             pct = f"{premium * 100 / total:.1f}%" if total else "0%"
             text = ("📊 **Statistics**\n" + table(("", ""), [

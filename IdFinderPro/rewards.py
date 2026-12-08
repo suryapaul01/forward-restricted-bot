@@ -23,6 +23,7 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from config import ADMINS, is_admin
 from database.db import db
 from utils.rich import celebrate, esc, progress_bar, table
+from utils.clock import fmt_dt
 
 TOKEN_TTL = 3600        # a shortlink token must be used within an hour
 TOKEN_MIN_AGE = 8       # seconds: opening the bot link instantly means the ad page was skipped
@@ -184,7 +185,7 @@ async def gift_buttons(client: Client, query: CallbackQuery):
         await celebrate(client, target,
                         f"🎁 **You got {days} day{'s' if days != 1 else ''} of 💎 Premium!**\n"
                         f"<blockquote>From: {esc(query.from_user.first_name or 'a friend')}\n"
-                        f"⏳ Ends: {time.strftime('%d %b %Y, %H:%M', time.localtime(expiry))}</blockquote>",
+                        f"⏳ Ends: {fmt_dt(expiry)}</blockquote>",
                         effect="🎉")
     except Exception:
         pass

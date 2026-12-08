@@ -21,13 +21,8 @@ from bson import json_util
 from config import ADMINS, DB_NAME, LOG_CHANNEL_ID
 from database.db import db
 from utils.rich import fmt_size
+from utils.clock import LOCAL_TZ, now_local  # noqa: F401  (broadcast.py imports them from here)
 
-TZ_OFFSET_MINUTES = int(os.environ.get("TZ_OFFSET_MINUTES", "330"))  # 330 = India (UTC+5:30)
-LOCAL_TZ = timezone(timedelta(minutes=TZ_OFFSET_MINUTES))
-
-
-def now_local():
-    return datetime.now(LOCAL_TZ)
 
 
 async def build_backup(include_sessions=False):

@@ -9,6 +9,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from database.db import db
 from config import ADMINS, CRYPTO_PAY_API_TOKEN, CRYPTO_PAY_TESTNET
+from utils.clock import fmt_dt
 
 # Crypto Pay API URLs
 CRYPTO_PAY_API_URL = "https://testnet-pay.crypt.bot/api" if CRYPTO_PAY_TESTNET else "https://pay.crypt.bot/api"
@@ -260,7 +261,7 @@ async def check_crypto_payment(client: Client, query):
         paid_asset = invoice.get("paid_asset", "crypto")
         
         from datetime import datetime
-        expiry_date = datetime.fromtimestamp(expiry_time).strftime('%Y-%m-%d %H:%M:%S')
+        expiry_date = fmt_dt(expiry_time)
         
         success_text = f"""
 ✅ **Payment Successful!**

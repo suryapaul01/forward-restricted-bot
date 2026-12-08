@@ -18,7 +18,7 @@ settings_state = {}
 # Settings command
 async def settings_view(user_id):
     """Text + buttons of the main settings menu."""
-    from utils.rich import table
+    from utils.rich import esc
     settings = await db.get_user_settings(user_id) or {}
     send_as_document = await db.get_send_as_document(user_id)
     keep_albums = bool(settings.get('keep_albums'))
@@ -26,25 +26,34 @@ async def settings_view(user_id):
     off = [k for k in ("text", "document", "video", "photo", "audio", "voice", "animation", "sticker", "poll")
            if not settings.get(f"filter_{k}", True)]
 
-    def state(value):
-        return "On" if value else "-"
+    def state(value, on="Set"):
+        return f"✅ {on}" if value else "❌ Not set"
 
-    rows = [
-        ("Destinations", str(dest_count) if dest_count else "-"),
-        ("Caption", state(settings.get('custom_caption'))),
-        ("Thumbnail", state(settings.get('custom_thumbnail'))),
-        ("Name suffix", state(settings.get('filename_suffix'))),
-        ("Index count", str(settings.get('index_count', 0))),
-        ("Send as", "Document" if send_as_document else "Media"),
-        ("Albums", "On" if keep_albums else "Off"),
-        ("Words: caption", state(settings.get('replace_caption_words'))),
-        ("Words: name", state(settings.get('replace_filename_words'))),
-        ("File types", f"{9 - len(off)}/9"),
+    def short(value, size=24):
+        value = esc(str(value))
+        return value if len(value) <= size else value[:size] + "…"
+
+    caption = settings.get('custom_caption')
+    suffix = settings.get('filename_suffix')
+    words_caption = settings.get('replace_caption_words')
+    words_name = settings.get('replace_filename_words')
+    lines = [
+        f"📤 <b>Upload destination:</b> {state(dest_count, f'{dest_count} set')}",
+        f"✏️ <b>Custom caption:</b> {state(caption)}",
+        f"🖼 <b>Custom thumbnail:</b> {state(settings.get('custom_thumbnail'))}",
+        f"📝 <b>Filename suffix:</b> {state(suffix, short(suffix) if suffix else '')}",
+        f"🔢 <b>Index count:</b> {settings.get('index_count', 0)}",
+        f"📦 <b>Upload type:</b> {'📄 Document' if send_as_document else '🎬 Media'}",
+        f"🖼 <b>Albums:</b> {'✅ On (sent together)' if keep_albums else '❌ Off (one by one)'}",
+        f"🔄 <b>Replace caption words:</b> {state(words_caption, short(words_caption) if words_caption else '')}",
+        f"📝 <b>Replace filename words:</b> {state(words_name, short(words_name) if words_name else '')}",
+        f"🎚 <b>File types:</b> {'✅ All' if not off else f'⚠️ {9 - len(off)}/9 (off: ' + ', '.join(off) + ')'}",
     ]
-    text = ("⚙️ **Your settings**\n"
-            "<blockquote>How your downloads are named, captioned and delivered. "
-            "Tap a button to change it.</blockquote>\n"
-            + table(("Setting", "Now"), rows))
+    text = ("⚙️ **Forward Settings**\n"
+            "<blockquote>Choose how your downloads are named, captioned and delivered.</blockquote>\n"
+            "📋 **Current settings**\n"
+            "<blockquote>" + "\n".join(lines) + "</blockquote>\n"
+            "👇 Tap a button below to change one.")
     buttons = [
         [InlineKeyboardButton("📤 Destinations", callback_data="dest_menu"),
          InlineKeyboardButton("✏️ Caption", callback_data="set_caption")],

@@ -5,6 +5,7 @@ from database.db import db
 from config import ADMINS, is_admin, SUPPORT_HANDLE
 from pyrogram.types import CallbackQuery
 import time as _time
+from utils.clock import fmt_dt
 
 # Remember when we last told a banned user, so we don't reply to every message.
 _ban_notice_sent = {}
@@ -210,7 +211,7 @@ async def banlist_command(client: Client, message: Message):
         
         # Format datetime
         if banned_at:
-            ban_date = datetime.datetime.fromtimestamp(banned_at).strftime('%Y-%m-%d %H:%M')
+            ban_date = fmt_dt(banned_at)
         else:
             ban_date = 'Unknown'
         

@@ -747,7 +747,7 @@ Reply `/broadcast` to any message. The panel shows a preview and lets you add UR
 | `MAX_SYNCS_PER_USER` | `3` | Auto-syncs per Premium user |
 | `MAX_CONCURRENT_SYNCS` | `2` | Sync passes running at the same time |
 | `EXPIRY_REMINDERS` | `true` | Premium expiry reminders |
-| `TZ_OFFSET_MINUTES` | `330` | Your time zone for broadcast scheduling and backup file names (330 = India) |
+| `TZ_OFFSET_MINUTES` | `330` | The bot's time zone (330 = India, IST): daily limits and token bonuses reset at its midnight, and every date shown to users, broadcast schedules and backup names use it |
 
 ## Growth & security features
 

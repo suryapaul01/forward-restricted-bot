@@ -15,6 +15,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from config import is_admin
 from database.db import db
+from utils.clock import fmt_dt
 
 EXPIRY_REMINDERS = os.environ.get("EXPIRY_REMINDERS", "true").lower() in ("1", "true", "yes", "on")
 _tasks = []
@@ -59,7 +60,7 @@ async def check_expiry(client):
         when = "in less than an hour" if left < 3600 else f"in {int(left // 3600)} hours"
         await _notify(client, user_id,
                       f"⏰ **Your Premium ends tomorrow** ({when}) — renew 💎\n<blockquote>"
-                      f"⏳ Ends: {datetime.fromtimestamp(user['premium_expiry']):%d %b %Y, %H:%M}\n"
+                      f"⏳ Ends: {fmt_dt(user['premium_expiry'])}\n"
                       "Renewing now adds the days on top, nothing is lost.</blockquote>", markup)
         await asyncio.sleep(0.1)
 

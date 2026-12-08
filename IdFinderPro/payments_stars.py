@@ -24,6 +24,7 @@ from pyrogram.types import (
 from config import ADMINS, LOG_CHANNEL_ID, is_admin
 from database.db import db
 from utils.rich import celebrate, esc
+from utils.clock import fmt_dt
 
 PLAN_DAYS = {"1day": 1, "7day": 7, "30day": 30}
 DEFAULT_STARS = {"1day": 15, "7day": 50, "30day": 120, "sub": 100}
@@ -202,7 +203,7 @@ async def successful_payment(client: Client, message: Message):
         renewal = bool(old and old.get("active"))
         await db.set_stars_subscription(user_id, charge_id, expiry)
 
-    until = datetime.fromtimestamp(expiry).strftime("%d %b %Y, %H:%M")
+    until = fmt_dt(expiry)
     title = "🔁 **Premium renewed!**" if renewal else "🎉 **Premium activated!**"
     lines = [f"⭐ Paid: {payment.total_amount} Stars", f"📅 Added: {days} days", f"⏳ Premium until: {until}"]
     if kind == "sub":
@@ -233,7 +234,7 @@ async def subscription_screen(user_id):
         amount = await stars_price("sub")
         return ("🔁 **Monthly subscription**\n\n> You don't have one. Subscribe and Premium renews by itself "
                 f"every month for {amount} ⭐."), InlineKeyboardMarkup([[await subscription_button()]])
-    until = datetime.fromtimestamp(sub["until"]).strftime("%d %b %Y") if sub.get("until") else "—"
+    until = fmt_dt(sub["until"], "%d %b %Y") if sub.get("until") else "—"
     if sub.get("active"):
         return (f"🔁 **Monthly subscription: active**\n<blockquote>⏳ Next renewal: {until}</blockquote>",
                 InlineKeyboardMarkup([[InlineKeyboardButton("✋ Cancel auto-renew", callback_data="stars_cancel_sub")]]))

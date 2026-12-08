@@ -1,5 +1,6 @@
 import motor.motor_asyncio
 from config import DB_NAME, DB_URI
+from utils.clock import today_str
 
 class Database:
     
@@ -151,14 +152,14 @@ class Database:
     async def get_bonus_today(self, user_id):
         from datetime import date
         user = await self.col.find_one({'id': int(user_id)}, {'bonus_date': 1, 'bonus_downloads': 1})
-        if user and user.get('bonus_date') == str(date.today()):
+        if user and user.get('bonus_date') == today_str():
             return int(user.get('bonus_downloads') or 0)
         return 0
 
     async def add_bonus_today(self, user_id, amount):
         """Extra downloads for today only. Returns today's bonus total."""
         from datetime import date
-        today = str(date.today())
+        today = today_str()
         uid = int(user_id)
         await self.col.update_one({'id': uid, 'bonus_date': {'$ne': today}},
                                   {'$set': {'bonus_date': today, 'bonus_downloads': 0}})
@@ -208,7 +209,7 @@ class Database:
         """Atomically take one download slot for today.
         Returns True if allowed, False if the daily limit is reached."""
         from datetime import date
-        today = str(date.today())
+        today = today_str()
         uid = int(user_id)
         # New day -> reset the counter
         await self.col.update_one(
@@ -240,7 +241,7 @@ class Database:
         if not user:
             return 0
         
-        today = str(date.today())
+        today = today_str()
         if user.get('last_download_date') == today:
             return user.get('downloads_today', 0)
         return 0

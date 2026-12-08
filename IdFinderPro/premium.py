@@ -5,6 +5,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from database.db import db
 from config import ADMINS, is_admin
+from utils.clock import fmt_dt
 
 # Store generation state for multi-code generation
 generation_state = {}
@@ -51,7 +52,7 @@ async def redeem_code(client: Client, message: Message):
     status_msg = "extended" if was_premium else "activated"
 
     from datetime import datetime
-    expiry_date = datetime.fromtimestamp(expiry_time).strftime('%d %b %Y, %H:%M')
+    expiry_date = fmt_dt(expiry_time)
     
     from utils.rich import celebrate
     await celebrate(
@@ -109,7 +110,7 @@ async def list_premium_users(client: Client, message: Message):
 #     await db.set_premium(message.from_user.id, True, expiry_time)
 #     
 #     from datetime import datetime
-#     expiry_date = datetime.fromtimestamp(expiry_time).strftime('%d %b %Y, %H:%M')
+#     expiry_date = fmt_dt(expiry_time)
 #     
 #     await message.reply(f"""
 # ✅ **Payment Successful!**
