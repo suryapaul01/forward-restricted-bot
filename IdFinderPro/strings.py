@@ -1,148 +1,94 @@
-HELP_TXT = """**📖 HELP - Restricted Content Download Bot**
+# Help texts. Mixed Markdown + HTML is fine: the bot uses the DEFAULT parse
+# mode. <blockquote expandable> is a collapsible quote (tap to expand).
 
-**🚀 Quick Start:**
-1. Join @idfinderpro (Required)
-2. Use /login to authenticate with your account
+HELP_TXT = """📖 **Help · Restricted Content Download Bot**
+
+🚀 **Quick start**
+<blockquote>1. Join @idfinderpro (required)
+2. /login with your Telegram account
 3. Send any Telegram post link
-4. Get your content instantly!
+4. Get your file!</blockquote>
+📥 **Links I understand**
+<blockquote expandable>• Public post: <code>https://t.me/channel/123</code>
+• Private post: <code>https://t.me/c/1234567890/123</code>
+• Topic post: <code>https://t.me/c/1234567890/117/338</code>
+• Bot chat: <code>https://t.me/b/botusername/123</code>
+• Range (batch): <code>https://t.me/channel/100-110</code>
+• Comment: <code>https://t.me/channel/123?comment=456</code>
+• Public & private supergroups work too
+• <code>telegram.me</code> links work too</blockquote>
+📦 **Big files**
+<blockquote>Free: files up to <b>2 GB</b>. 💎 Premium: up to <b>4 GB</b>. Anything over 2 GB is sent in parts: videos as playable parts, other files as <code>.001</code>/<code>.002</code> volumes (I'll tell you how to join them).</blockquote>
+💎 **Limits:** free users have a daily limit, Premium is unlimited → /premium
 
-━━━━━━━━━━━━━━━━━━━
+📤 /destinations: post every file to your channels, groups or forum topics
+🔁 /sync (Premium): copy every new post of a channel automatically
+⚙️ /settings: captions, thumbnails, filters and more
 
-**📥 Downloading Files**
+Tap a button below for details."""
 
-**Single File:**
-`https://t.me/channel/123` or `https://telegram.me/channel/123`
+DOWNLOAD_HELP = """📥 **How to Download**
 
-**Multiple Files (Batch):**
-`https://t.me/channel/100-110` or `https://telegram.me/channel/100-110`
+🔗 **Public channels** — just send the post link:
+<code>https://t.me/channelname/123</code>
 
-**Private Channels:**
-Send invite link → Then post link
+🔒 **Private channels / groups**
+<blockquote>1. /login first
+2. If your account isn't a member yet, send the invite link (<code>https://t.me/+AbCd...</code>) and I'll join with your account
+3. Send the post link: <code>https://t.me/c/123456789/100</code></blockquote>
+🧵 **Topics (forums):** <code>https://t.me/c/123456789/117/338</code> works as-is.
 
-**💎 Rate Limits:**
-• **Free Users:** 10 downloads/day
-• **Premium Users:** Unlimited downloads
+🤖 **Bot chats:** <code>https://t.me/b/botusername/4321</code>
 
-Upgrade with /premium!
+📦 **Batch:** add a range → <code>https://t.me/channel/1-50</code>
+<blockquote expandable>• Files are processed one by one
+• Tap ⏹ Cancel on the progress message or send /cancel to stop
+• Spaces don't matter: <code>1 - 10</code> works
+• Failed/skipped files don't count towards your daily limit
+• You get one summary at the end with any errors listed
+• Albums: turn on 🖼 Albums in /settings to get grouped posts as one album (off by default)
+• If the bot restarts, your batch continues by itself</blockquote>
+💬 **Comments & groups:** <code>https://t.me/channel/123?comment=456</code> downloads a comment; public and private supergroup links work like channels.
+🗂 **Files over 2 GB (up to 4 GB) · 💎 Premium**
+<blockquote expandable>Telegram bots can only send 2 GB per file, so bigger files arrive in parts.
+• Videos: playable parts (Part 1/2, Part 2/2)
+• Other files: <code>name.ext.001</code>, <code>name.ext.002</code> — open the .001 file with 7-Zip / ZArchiver, or run <code>copy /b</code> (Windows) / <code>cat</code> (Linux, Mac) to join them</blockquote>"""
 
-━━━━━━━━━━━━━━━━━━━
+PREMIUM_HELP = """💎 **Premium Membership**
 
-**🎯 Advanced Features**
+✨ **Benefits**
+<blockquote>✅ Unlimited downloads per day
+✅ Batches of up to 20,000 posts
+✅ Files up to 4 GB (free: 2 GB)
+✅ Up to 5 upload destinations (channels, groups, topics)
+✅ 🔁 Auto-sync: new posts copied automatically
+✅ Priority support</blockquote>
+💳 **How to upgrade**
+<blockquote>1. /premium → choose a plan
+2. Pay with ⭐ Telegram Stars, UPI, crypto (@CryptoBot) or contact the admin
+3. Stars and crypto activate instantly; UPI/manual payments get a redeem code
+🔁 Monthly Stars subscription renews by itself: /subscription
+4. <code>/redeem YOUR_CODE</code></blockquote>
+💡 Codes and payments <b>extend</b> your current plan, so they stack.
 
-Use /settings to configure:
-✨ **Channel Forwarding** - Auto-upload to your channel
-✨ **Custom Captions** - Add variables & formatting
-✨ **Thumbnails** - Custom video thumbnails
-✨ **File Naming** - Add suffixes for copyright
-✨ **File Filters** - Choose which files to forward
-✨ **Index Counting** - Auto-increment file numbers
+📊 Check your plan anytime with /status."""
 
-**Need more help?** Click buttons below!
-"""
+COMMANDS_HELP = """⚙️ **Commands**
 
-DOWNLOAD_HELP = """**📥 How to Download - Complete Guide**
-
-**🔗 For Public Channels:**
-Simply send the post link:
-`https://t.me/channelname/123` or `https://telegram.me/channelname/123`
-
-**🔒 For Private Channels:**
-1. Send the invite link first:
-   `https://t.me/+InviteHash` or `https://telegram.me/+InviteHash`
-2. Then send the post link:
-   `https://t.me/c/123456789/100` or `https://telegram.me/c/123456789/100`
-
-**🤖 For Bot Channels:**
-`https://t.me/b/botusername/4321` or `https://telegram.me/b/botusername/4321`
-
-**📦 Batch Download (Multiple Files):**
-Send a range in the link:
-`https://t.me/channel/1-50` or `https://telegram.me/channel/1-50`
-
-This downloads messages 1 to 50 at once!
-
-**📌 Examples:**
-• Download 10 files: `https://t.me/mychannel/1-10` or `https://telegram.me/mychannel/1-10`
-• Download 50 files: `https://t.me/c/1234567890/500-550` or `https://telegram.me/c/1234567890/500-550`
-• Download from private: `https://t.me/c/1234567890/1-100` or `https://telegram.me/c/1234567890/1-100`
-
-**⚠️ Important Notes:**
-• Files download one by one
-• Use /cancel to stop
-• Spaces don't matter: `1 - 10` works
-• Check rate limit: /help → Premium Info
-
-**💡 Pro Tips:**
-• Start with small ranges to test
-• Use /batch for detailed batch download guide
-• Premium users have unlimited downloads!
-"""
-
-PREMIUM_HELP = """**💎 Premium Membership - Unlock Full Power**
-
-**✨ Premium Benefits:**
-✅ **Unlimited downloads** (vs 10/day free)
-✅ **Priority support** 
-✅ **Faster processing**
-✅ **Channel forwarding** with custom settings
-✅ **File filters** & custom metadata
-✅ **Custom thumbnails & captions**
-
-**💰 Pricing:**
-• **₹10** - 1 Day
-• **₹40** - 7 Days  
-• **₹100** - 30 Days
-
-**When you redeem a code, it EXTENDS your current subscription!**
-
-**How to Upgrade:**
-
-**1️⃣ Using Telegram Stars:**
-/premium → Choose duration → Pay
-
-**2️⃣ Using Redeem Codes:**
-/redeem YOUR_CODE
-
-**3️⃣ Contact Admin:**
-@tataa_sumo
-
-**Check Your Plan:**
-Use /premium to see details
-
-**💡 Tip:** Codes stack! Redeem multiple to extend longer.
-"""
-
-COMMANDS_HELP = """**⚙️ Available Commands - Full Reference**
-
-━━━━━━━━━━━━━━━━━━━
-
-**📥 MAIN COMMANDS:**
-
-/start - Start the bot & check status
-/help - Show this help menu
-/login - Login with your Telegram account
-/logout - Logout your account
-/premium - View & upgrade premium
-/redeem - Redeem premium codes
-/cancel - Stop ongoing download
-
-━━━━━━━━━━━━━━━━━━━
-
-**🎯 ADVANCED FEATURES:**
-
-/settings - Configure forwarding options:
-  • Upload destination channel
-  • Custom captions with variables
-  • Custom thumbnails
-  • Filename suffixes
-  • File type filters
-  • Index count management
-
-/batch - How to download multiple files at once
-
-━━━━━━━━━━━━━━━━━━━
-
-**📞 Support & Info:**
-Developer: @tataa_sumo
-Channel: @idfinderpro
-"""
+📥 **Main**
+<blockquote>/start — Home & your status
+/help — This help menu
+/status — Plan, usage & running download
+/login — Login with your Telegram account
+/logout — Remove your session
+/cancel — Stop the current download</blockquote>
+💎 **Premium**
+<blockquote>/premium — Plans & upgrade
+/subscription — Monthly Stars auto-renew
+/sync — Auto-copy new posts of a channel
+/redeem — Redeem a premium code</blockquote>
+🎯 **Advanced**
+<blockquote expandable>/settings — Forward to your channel, custom captions ({filename}, {caption}, {IndexCount}), thumbnails, filename suffix, replace words, file type filters, send as document
+/destinations — Channels, groups & forum topics that get every file
+/batch — Batch download guide</blockquote>
+📞 Developer: @tataa_sumo · Channel: @idfinderpro"""

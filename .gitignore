@@ -31,3 +31,7 @@ Thumbs.db
 # Status files (temporary progress files)
 *status.txt
 
+
+# Watchdog runtime files
+heartbeat.txt
+restart_info.json

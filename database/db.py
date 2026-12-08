@@ -25,6 +25,7 @@ class Database:
             index_count = 0,  # Counter for {IndexCount} variable
             # Send as document toggle
             send_as_document = False,  # If True, send videos/photos/audio as documents
+            keep_albums = False,  # If True, grouped posts are sent back as one album
             # Replace words settings
             replace_caption_words = None,  # Pattern: "find1:change1|find2:change2"
             replace_filename_words = None,  # Pattern: "find1:change1|find2:change2"
@@ -85,8 +86,9 @@ class Database:
             if expiry is None or expiry > time.time():
                 return True
             else:
-                # Expired, remove premium
-                await self.set_premium(user_id, False, None)
+                # Expired, remove premium (remember when, for the "expired" notice)
+                await self.col.update_one({'id': int(user_id)}, {'$set': {
+                    'is_premium': False, 'premium_expiry': None, 'premium_expired_at': expiry}})
                 return False
         return False
     
@@ -100,36 +102,60 @@ class Database:
                 premium_users.append(user)
         return premium_users
     
-    # Download tracking for rate limiting
-    async def check_and_update_downloads(self, user_id):
-        """Check and update download count for rate limiting"""
-        from datetime import datetime, date
-        
+    async def extend_premium(self, user_id, days):
+        """Add `days` of premium. Extends an active plan, otherwise starts from now.
+        Returns the new expiry timestamp."""
+        import time
         user = await self.col.find_one({'id': int(user_id)})
         if not user:
-            return False
-        
-        today = str(date.today())
-        last_date = user.get('last_download_date')
-        downloads_today = user.get('downloads_today', 0)
-        
-        # Reset if new day
-        if last_date != today:
-            downloads_today = 0
-        
-        # Check limits
-        is_premium_user = await self.is_premium(user_id)
-        limit = 999999 if is_premium_user else 10  # Premium: Unlimited, Free: 10/day
-        
-        if downloads_today >= limit:
-            return False  # Limit exceeded
-        
-        # Update count
+            await self.add_user(int(user_id), "User")
+        now = time.time()
+        current = user.get('premium_expiry') if user else None
+        active = bool(user and user.get('is_premium') and current and current > now)
+        expiry = (current if active else now) + int(days) * 86400
         await self.col.update_one(
             {'id': int(user_id)},
-            {'$set': {'downloads_today': downloads_today + 1, 'last_download_date': today}}
+            {'$set': {'is_premium': True, 'premium_expiry': expiry},
+             '$unset': {'expiry_reminded': '', 'expired_notified': '', 'premium_expired_at': ''}},
+            upsert=False
         )
-        return True
+        return expiry
+
+    # Download tracking for rate limiting
+    async def get_daily_limit(self, user_id):
+        """Daily download limit for this user (from /globalconfig)."""
+        if await self.is_premium(user_id):
+            return int(await self.get_global_setting('premium_daily_limit', 999999))
+        return int(await self.get_global_setting('free_daily_limit', 10))
+
+    async def reserve_download(self, user_id, limit):
+        """Atomically take one download slot for today.
+        Returns True if allowed, False if the daily limit is reached."""
+        from datetime import date
+        today = str(date.today())
+        uid = int(user_id)
+        # New day -> reset the counter
+        await self.col.update_one(
+            {'id': uid, 'last_download_date': {'$ne': today}},
+            {'$set': {'downloads_today': 0, 'last_download_date': today}}
+        )
+        result = await self.col.find_one_and_update(
+            {'id': uid, 'last_download_date': today, 'downloads_today': {'$lt': int(limit)}},
+            {'$inc': {'downloads_today': 1}}
+        )
+        return result is not None
+
+    async def refund_download(self, user_id):
+        """Give back a slot taken by reserve_download (file failed or was skipped)."""
+        await self.col.update_one(
+            {'id': int(user_id), 'downloads_today': {'$gt': 0}},
+            {'$inc': {'downloads_today': -1}}
+        )
+
+    async def check_and_update_downloads(self, user_id):
+        """Backward compatible wrapper: take one slot using the configured limit."""
+        limit = await self.get_daily_limit(user_id)
+        return await self.reserve_download(user_id, limit)
     
     async def get_download_count(self, user_id):
         """Get today's download count"""
@@ -232,6 +258,8 @@ class Database:
             return None
         return {
             'forward_destination': user.get('forward_destination'),
+            'forward_destinations': self._destinations_of(user),
+            'keep_albums': bool(user.get('keep_albums', False)),
             'custom_caption': user.get('custom_caption'),
             'custom_thumbnail': user.get('custom_thumbnail'),
             'filename_suffix': user.get('filename_suffix'),
@@ -290,6 +318,13 @@ class Database:
         )
         return new_value
     
+    async def toggle_keep_albums(self, user_id):
+        """Turn 'send albums as albums' on/off. Returns the new value (default off)."""
+        user = await self.col.find_one({'id': int(user_id)})
+        new_value = not bool((user or {}).get('keep_albums', False))
+        await self.col.update_one({'id': int(user_id)}, {'$set': {'keep_albums': new_value}})
+        return new_value
+
     async def get_send_as_document(self, user_id):
         """Get send as document status"""
         user = await self.col.find_one({'id': int(user_id)})
@@ -356,6 +391,10 @@ class Database:
             'pricing_1day_usd': 0.15,
             'pricing_7day_usd': 0.50,
             'pricing_30day_usd': 1.20,
+            'pricing_1day_stars': 15,
+            'pricing_7day_stars': 50,
+            'pricing_30day_stars': 120,
+            'pricing_sub_stars': 100,
             'admin_telegram_handle': '@tataa_sumo',
             'help_footer': 'For support, contact admin',
             'free_daily_limit': 10,
@@ -528,6 +567,42 @@ class Database:
             {'$set': update_data}
         )
     
+    async def claim_crypto_invoice(self, invoice_id):
+        """Atomically mark a pending invoice as paid.
+        Returns the invoice document the first time, None if it was already
+        processed (prevents giving premium twice for one payment)."""
+        import time
+        crypto_col = self.db.crypto_payments
+        return await crypto_col.find_one_and_update(
+            {'invoice_id': invoice_id, 'status': {'$in': ['pending', 'expired']}},
+            {'$set': {'status': 'paid', 'paid_at': time.time()}}
+        )
+
+    # Redeem codes (stored in DB so they survive restarts)
+    async def add_redeem_code(self, code, days, generated_by):
+        import time
+        await self.db.redeem_codes.insert_one({
+            'code': code,
+            'days': int(days),
+            'generated_by': int(generated_by),
+            'generated_at': time.time()
+        })
+
+    async def use_redeem_code(self, code):
+        """Atomically consume a code. Returns its document or None if invalid/used."""
+        return await self.db.redeem_codes.find_one_and_delete({'code': code})
+
+    async def count_redeem_codes(self):
+        return await self.db.redeem_codes.count_documents({})
+
+    # Premium (custom) emoji map: {"🔥": "5123...", ...}
+    async def get_custom_emoji_map(self):
+        value = await self.get_global_setting('custom_emoji_map', {})
+        return value if isinstance(value, dict) else {}
+
+    async def set_custom_emoji_map(self, mapping):
+        await self.set_global_setting('custom_emoji_map', dict(mapping))
+
     async def get_pending_crypto_invoices(self, user_id):
         """Get pending crypto invoices for a user"""
         crypto_col = self.db.crypto_payments
@@ -536,6 +611,147 @@ class Database:
         async for inv in cursor:
             invoices.append(inv)
         return invoices
+
+    # ------------------------------------------------------------------
+    # Upload destinations (several channels / groups, optional forum topic)
+    # Stored as forward_destinations: [{"id", "title", "topic_id", "topic_title"}]
+    # The old single forward_destination field is migrated on read.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _destinations_of(user):
+        dests = user.get('forward_destinations')
+        if dests is None:
+            old = user.get('forward_destination')
+            dests = [{'id': old, 'title': str(old), 'topic_id': None}] if old else []
+        return dests
+
+    async def get_destinations(self, user_id):
+        user = await self.col.find_one({'id': int(user_id)})
+        return self._destinations_of(user) if user else []
+
+    async def set_destinations(self, user_id, dests):
+        await self.col.update_one(
+            {'id': int(user_id)},
+            {'$set': {'forward_destinations': dests,
+                      'forward_destination': dests[0]['id'] if dests else None}})
+
+    # ------------------------------------------------------------------
+    # Batches that survive restarts
+    # ------------------------------------------------------------------
+    async def save_job(self, job_id, data):
+        await self.db.jobs.update_one({'_id': job_id}, {'$set': data}, upsert=True)
+
+    async def delete_job(self, job_id):
+        await self.db.jobs.delete_one({'_id': job_id})
+
+    async def get_saved_jobs(self):
+        return [j async for j in self.db.jobs.find({})]
+
+    # ------------------------------------------------------------------
+    # Telegram Stars payments
+    # ------------------------------------------------------------------
+    async def record_stars_payment(self, charge_id, data):
+        """Store a Stars payment once. Returns False if it was already recorded."""
+        from pymongo.errors import DuplicateKeyError
+        try:
+            await self.db.stars_payments.insert_one({'_id': charge_id, **data})
+            return True
+        except DuplicateKeyError:
+            return False
+
+    async def get_stars_payment(self, charge_id):
+        return await self.db.stars_payments.find_one({'_id': charge_id})
+
+    async def get_user_stars_payments(self, user_id, limit=10):
+        cursor = self.db.stars_payments.find({'user_id': int(user_id)}).sort('time', -1).limit(limit)
+        return [p async for p in cursor]
+
+    async def update_stars_payment(self, charge_id, fields):
+        await self.db.stars_payments.update_one({'_id': charge_id}, {'$set': fields})
+
+    async def set_stars_subscription(self, user_id, charge_id, until):
+        await self.col.update_one({'id': int(user_id)}, {'$set': {
+            'stars_subscription': {'charge_id': charge_id, 'until': until, 'active': True}}})
+
+    async def get_stars_subscription(self, user_id):
+        user = await self.col.find_one({'id': int(user_id)})
+        return (user or {}).get('stars_subscription')
+
+    async def set_stars_subscription_active(self, user_id, active):
+        await self.col.update_one({'id': int(user_id)},
+                                  {'$set': {'stars_subscription.active': bool(active)}})
+
+    # ------------------------------------------------------------------
+    # Auto-sync (watch a source channel, copy new posts)
+    # ------------------------------------------------------------------
+    async def add_sync(self, data):
+        import uuid
+        data['_id'] = uuid.uuid4().hex[:8]
+        await self.db.syncs.insert_one(data)
+        return data['_id']
+
+    async def get_syncs(self, user_id=None):
+        query = {} if user_id is None else {'user_id': int(user_id)}
+        return [s async for s in self.db.syncs.find(query)]
+
+    async def get_sync(self, sync_id):
+        return await self.db.syncs.find_one({'_id': sync_id})
+
+    async def update_sync(self, sync_id, fields):
+        await self.db.syncs.update_one({'_id': sync_id}, {'$set': fields})
+
+    async def delete_sync(self, sync_id):
+        await self.db.syncs.delete_one({'_id': sync_id})
+
+    # ------------------------------------------------------------------
+    # Expiry reminders
+    # ------------------------------------------------------------------
+    async def premium_expiring_between(self, start, end):
+        cursor = self.col.find({'is_premium': True, 'premium_expiry': {'$gt': start, '$lte': end},
+                                'expiry_reminded': {'$ne': True}})
+        return [u async for u in cursor]
+
+    async def premium_expired_unnotified(self, now, window=3 * 86400):
+        cursor = self.col.find({
+            'expired_notified': {'$ne': True},
+            '$or': [
+                {'is_premium': True, 'premium_expiry': {'$gt': now - window, '$lte': now}},
+                {'is_premium': False, 'premium_expired_at': {'$gt': now - window, '$lte': now}},
+            ]})
+        return [u async for u in cursor]
+
+    async def set_user_flag(self, user_id, field, value=True):
+        await self.col.update_one({'id': int(user_id)}, {'$set': {field: value}})
+
+    # ------------------------------------------------------------------
+    # Scheduled broadcasts
+    # ------------------------------------------------------------------
+    async def add_broadcast(self, data):
+        import uuid
+        data['_id'] = uuid.uuid4().hex[:8]
+        await self.db.broadcasts.insert_one(data)
+        return data['_id']
+
+    async def get_broadcast(self, bid):
+        return await self.db.broadcasts.find_one({'_id': bid})
+
+    async def update_broadcast(self, bid, fields):
+        await self.db.broadcasts.update_one({'_id': bid}, {'$set': fields})
+
+    async def delete_broadcast(self, bid):
+        await self.db.broadcasts.delete_one({'_id': bid})
+
+    async def due_broadcasts(self, now):
+        cursor = self.db.broadcasts.find({'status': 'scheduled', 'send_at': {'$lte': now}})
+        return [b async for b in cursor]
+
+    async def interrupted_broadcasts(self):
+        return [b async for b in self.db.broadcasts.find({'status': 'sending'})]
+
+    async def scheduled_broadcasts(self):
+        cursor = self.db.broadcasts.find({'status': 'scheduled'}).sort('send_at', 1)
+        return [b async for b in cursor]
+
 
 db = Database(DB_URI, DB_NAME)
 

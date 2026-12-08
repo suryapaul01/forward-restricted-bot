@@ -2,7 +2,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from pyrogram.errors import UserNotParticipant, ChatAdminRequired, ChannelPrivate
 from database.db import db
-from config import ADMINS
+from config import ADMINS, is_admin
 
 # State to track user input
 forcesub_state = {}
@@ -36,6 +36,10 @@ Manage force subscription channels that users must join before using the bot.
 @Client.on_callback_query(filters.regex(r"^fs_"))
 async def forcesub_callback_handler(client: Client, query):
     """Handle force subscribe callbacks"""
+    # Admin-only menu: callback data can be forged, so check every press.
+    if not is_admin(query.from_user.id):
+        await query.answer("❌ Admin only!", show_alert=True)
+        return
     data = query.data
     user_id = query.from_user.id
     

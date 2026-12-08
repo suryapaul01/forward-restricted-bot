@@ -490,11 +490,9 @@ sudo systemctl start idfinderpro
 ### **On Heroku/Koyeb**
 
 1. Set environment variables
-2. Create `Procfile`:
-   ```
-   worker: python bot.py
-   ```
-3. Deploy using Git
+2. Use the included `Procfile` (`web: bash start.sh`). It runs the health-check web server and restarts the bot automatically if it stops
+3. Set the platform's **health check path** to `/health`
+4. Deploy using Git
 
 ### **Using Docker** (Optional)
 
@@ -662,3 +660,94 @@ This project is for **educational purposes only**.
 [GitHub Repository](https://github.com/suryapaul01/save-restricted-bot) • [Channel](https://t.me/idfinderpro) • [Developer](https://t.me/tataa_sumo)
 
 </div>
+
+## What's new: big files, rich UI and new settings
+
+**Files up to 4 GB (Premium).** Free users can download files up to 2 GB (`FREE_MAX_FILE_MB`); Premium users and admins up to 4 GB. A free user who sends a bigger file gets a "💎 Get Premium" message, and the file doesn't count towards the daily limit. Telegram bots can upload at most 2 GB per file, so bigger files are sent in parts:
+- **Videos**: cut into playable parts (Part 1/2, Part 2/2). This needs `ffmpeg`; the Dockerfile installs it.
+- **Other files** (or when ffmpeg is missing): sent as `name.ext.001`, `name.ext.002`. The bot explains how to join them (7-Zip / ZArchiver, `copy /b` on Windows, `cat` on Linux/Mac).
+
+The server needs free disk space of about the file size (parts are read straight from the downloaded file).
+
+**Premium emoji.** Send the bot a message containing your premium emoji, reply to it with `/setemoji`, and every bot message uses them. `/emojis` lists the mapping, `/delemoji ✅` or `/delemoji all` removes it. Telegram only shows custom emoji from bots whose owner bought an extra username for the bot on Fragment. Without that, users see the normal emoji and nothing breaks.
+
+**Also new:** `/status` command, a live progress bar with speed and ETA and a ⏹ Cancel button, one summary per batch (errors in a collapsible quote), reactions on your link, celebration effects, copy-to-clipboard buttons for UPI ID, amount and invoice ID, and admin-only command menus.
+
+### New environment variables (all optional)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAX_DOWNLOAD_MB` | `4000` | Largest file the bot will download (Premium) |
+| `FREE_MAX_FILE_MB` | `2000` | Largest file for free users; bigger files need Premium |
+| `SPLIT_PART_MB` | `1990` | Size of each part for files over 2 GB |
+| `MAX_CONCURRENT_JOBS` | `5` | Batches running at the same time (the rest wait in a queue) |
+| `PREMIUM_EMOJI` | `true` | Use the premium emoji mapped with `/setemoji` |
+| `MESSAGE_EFFECTS` | `true` | 🎉 effects on login, premium and finished batches |
+| `REACTIONS` | `true` | 👀 / 👍 reactions on the user's link |
+| `ERROR_MESSAGE` | `true` | Show error details to users (`false` hides them) |
+| `FORCE_SUB_CHANNEL` | `idfinderpro` | Fallback force-sub channel username |
+| `DEVELOPER_URL` / `SUPPORT_HANDLE` | `https://t.me/tataa_sumo` / `@tataa_sumo` | Links shown in the bot |
+
+The Crypto Pay webhook now **requires** `CRYPTO_PAY_API_TOKEN`. Without it, payment notifications are rejected.
+
+## Self-healing: no more manual redeploys
+
+The bot restarts itself, usually within 10 seconds, when:
+
+| Situation | What happens |
+|---|---|
+| The bot freezes (stops responding) for 3 minutes | The watchdog restarts it |
+| Telegram stops answering for about 4–5 minutes | Restart with fresh connections |
+| Every `AUTO_RESTART_HOURS` (default 12h) | Refresh restart, **only while no download is running** |
+| The bot crashes | `start.sh` (Docker/Heroku/Koyeb) or systemd (VPS) starts it again |
+| The admin sends `/restart` | Restart now, or "when downloads finish" |
+
+After a restart, interrupted batches **continue by themselves** from the post they stopped at (progress is saved in MongoDB after every post), and the admin is told the reason. A batch that keeps crashing the bot is stopped after 3 restarts. `/ping` shows uptime, response time and the watchdog status.
+
+`/health` returns **503** when the bot hasn't checked in for 10 minutes. With your platform's health check set to `/health` (Koyeb, Render, Railway), the platform restarts the whole container as a last resort.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WATCHDOG` | `true` | Restart on freeze / lost connection |
+| `AUTO_RESTART_HOURS` | `12` | Refresh restart interval while idle (`0` = off) |
+
+## Advanced features
+
+### Batches survive restarts
+Each batch saves its position in the `jobs` collection after every post. When the bot starts again it continues the batch, deletes the old progress message and tells the user "Continuing your batch from post N". The post that was in progress isn't counted twice against the daily limit.
+
+### Albums stay albums
+An option in /settings (**🖼 Albums**, off by default). When a user turns it on, posts inside a range that were sent together (up to 10 photos, videos, files or songs) are sent back as one album. When it's off, every post arrives on its own. An album counts as **one** download. A single link to one post of an album sends only that post. Album items over 2 GB are sent separately in parts.
+
+### Several upload destinations and forum topics
+`/destinations` (or /settings → 📤 Upload Destination): add channels or groups by `@username`, `-100…` ID, a post link, or a forwarded message. For a forum group, send the topic link (open topic → ⋮ → Copy link) or pick a topic from the list. **🧪 Send test** checks every destination. Free users get 1 destination, Premium users 5. The user must be an admin of the channel (or a member of the group), so nobody can post into someone else's channel. Old single destinations are migrated automatically.
+
+### Supergroups and comments
+Public and private supergroup links work like channel links (`t.me/group/123`, `t.me/c/123456/789`, topic links `t.me/c/123456/TOPIC/MSG`). If the bot gets an empty message for a public group post, the user's account is tried before the post is skipped. Comment links `t.me/channel/123?comment=456` are read from the channel's discussion group. Basic (non-super) groups have no message links in Telegram, so they can't be downloaded by link.
+
+### Telegram Stars
+/premium → plan → **⭐ Telegram Stars**: users pay inside Telegram and Premium starts instantly, in any country. **🔁 Monthly auto-renew** creates a Stars subscription: Telegram charges the user every 30 days and each payment adds 30 days. Users manage it with `/subscription`. Every payment is stored once by its charge id, so a repeated update never adds days twice. Admins can refund with `/refund CHARGE_ID` (the id is in the payment report sent to the log channel), which also removes the days. Stars prices are set in `/globalconfig → Pricing`.
+
+### Auto-sync (Premium)
+`/sync` → ➕ New auto-sync → send the source channel/group → choose a destination (or this chat). Every `SYNC_INTERVAL_MINUTES` the bot reads new posts with the user's logged-in account and copies them using the normal download engine (protected content, albums, big files and caption settings all work). Syncs pause with a message if the account loses access or Premium ends; resuming only copies posts from that moment on.
+
+### Expiry reminders
+A day before Premium ends, users get "⏰ Your Premium ends tomorrow — renew 💎" with one-tap Stars renew buttons, and a second message when it has ended. Users with an active Stars subscription aren't reminded.
+
+### Better broadcasts
+Reply `/broadcast` to any message. The panel shows a preview and lets you add URL buttons (`Text - https://link`, one row per line, `|` between buttons), pin the message in every chat, send silently, **send now** with a live progress bar and ⏹ Stop button, or **schedule** it (`+2h`, `18:30`, `tomorrow 9:00`, `2026-12-25 10:00`). `/broadcasts` lists scheduled ones. Scheduled and interrupted broadcasts survive restarts and continue where they stopped. Banned users are skipped; users who blocked the bot are counted but no longer deleted from the database. Keep the original message until a scheduled broadcast has been sent.
+
+### Daily database backup
+Every day after `BACKUP_HOUR` the bot sends a `.zip` with every collection (MongoDB Extended JSON) to the log channel (or the admin if there's no log channel). `/backup` sends one to you now; `/backup sessions` also includes login sessions. Sessions are **not** included by default, because anyone with them can use those Telegram accounts. Restore: unzip, then `mongoimport --uri "MONGO_URI/DB_NAME" --collection users --file users.json` for each file.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAX_DESTINATIONS_FREE` / `MAX_DESTINATIONS_PREMIUM` | `1` / `5` | Upload destinations per user |
+| `SYNC_INTERVAL_MINUTES` | `5` | How often auto-sync checks for new posts |
+| `MAX_SYNCS_PER_USER` | `3` | Auto-syncs per Premium user |
+| `MAX_CONCURRENT_SYNCS` | `2` | Sync passes running at the same time |
+| `EXPIRY_REMINDERS` | `true` | Premium expiry reminders |
+| `DAILY_BACKUP` | `true` | Daily backup to the log channel |
+| `BACKUP_HOUR` | `3` | Local hour after which the daily backup is sent |
+| `BACKUP_INCLUDE_SESSIONS` | `false` | Include login sessions in daily backups (keep the log channel private!) |
+| `TZ_OFFSET_MINUTES` | `330` | Your time zone for backups and broadcast scheduling (330 = India) |

@@ -1,7 +1,7 @@
 from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from database.db import db
-from config import ADMINS
+from config import ADMINS, is_admin
 
 # State to track user input
 upi_state = {}
@@ -49,6 +49,10 @@ async def addupi_menu(client: Client, message: Message):
 @Client.on_callback_query(filters.regex(r"^upi_"))
 async def upi_callback_handler(client: Client, query):
     """Handle UPI callbacks"""
+    # Admin-only menu: callback data can be forged, so check every press.
+    if not is_admin(query.from_user.id):
+        await query.answer("❌ Admin only!", show_alert=True)
+        return
     data = query.data
     user_id = query.from_user.id
     

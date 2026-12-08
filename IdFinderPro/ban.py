@@ -2,7 +2,56 @@ from pyrogram import Client, filters
 from pyrogram.types import Message
 from pyrogram.errors import PeerIdInvalid, UserNotParticipant
 from database.db import db
-from config import ADMINS
+from config import ADMINS, is_admin, SUPPORT_HANDLE
+from pyrogram.types import CallbackQuery
+import time as _time
+
+# Remember when we last told a banned user, so we don't reply to every message.
+_ban_notice_sent = {}
+
+
+async def _notify_banned(client, user_id, reply_to=None):
+    now = _time.time()
+    if now - _ban_notice_sent.get(user_id, 0) < 60:
+        return
+    _ban_notice_sent[user_id] = now
+    info = await db.get_ban_info(user_id)
+    reason = (info or {}).get('reason') or 'No reason provided'
+    text = (
+        "🚫 **You are banned from using this bot!**\n\n"
+        f"> **Reason:** {reason}\n\n"
+        f"📩 Contact admin for unban: {SUPPORT_HANDLE}"
+    )
+    try:
+        if reply_to:
+            await reply_to.reply(text)
+        else:
+            await client.send_message(user_id, text)
+    except Exception:
+        pass
+
+
+# Runs before every other handler (group -100) and blocks banned users
+# from all commands, links and buttons, not just download links.
+@Client.on_message(filters.private & filters.incoming, group=-100)
+async def ban_gate_messages(client: Client, message: Message):
+    if not message.from_user or is_admin(message.from_user.id):
+        return
+    if await db.is_banned(message.from_user.id):
+        await _notify_banned(client, message.from_user.id, reply_to=message)
+        message.stop_propagation()
+
+
+@Client.on_callback_query(group=-100)
+async def ban_gate_callbacks(client: Client, query: CallbackQuery):
+    if is_admin(query.from_user.id):
+        return
+    if await db.is_banned(query.from_user.id):
+        try:
+            await query.answer("🚫 You are banned from using this bot.", show_alert=True)
+        except Exception:
+            pass
+        query.stop_propagation()
 
 
 # /ban command - Admin only

@@ -1,5 +1,5 @@
-pyrofork==2.3.45
-TgCrypto>=1.2.5  # Fast cryptography for Pyrogram (significant speed boost)
+pyrofork==2.3.69
+TgCrypto-pyrofork>=1.2.8  # Fast encryption for pyrofork (big download speed boost; prebuilt for Python 3.12+)
 motor>=3.3.2
 Flask>=3.0.0
 gunicorn>=21.2.0
@@ -8,4 +8,3 @@ werkzeug>=3.0.1
 itsdangerous>=2.1.2
 aiohttp>=3.9.0  # Required for async operations
 qrcode[pil]
-aiocryptopay>=0.4.3  # Crypto Pay API for cryptocurrency payments

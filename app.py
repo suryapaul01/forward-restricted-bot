@@ -3,128 +3,125 @@ import os
 import hashlib
 import hmac
 import asyncio
+import threading
 
 app = Flask(__name__)
+
+PLAN_DAYS = {"1day": 1, "7day": 7, "30day": 30}
+
+# ---------------------------------------------------------------------------
+# One long-lived asyncio loop in a background thread.
+# Motor (MongoDB) clients are bound to the loop they first run on, so creating
+# and closing a new loop per request breaks every request after the first.
+# ---------------------------------------------------------------------------
+_loop = asyncio.new_event_loop()
+threading.Thread(target=_loop.run_forever, name="webhook-loop", daemon=True).start()
+_db = None
+
+
+def run_async(coro, timeout=30):
+    """Run a coroutine on the background loop and wait for its result."""
+    return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout)
+
+
+async def _get_db():
+    global _db
+    if _db is None:
+        from database.db import Database
+        from config import DB_URI, DB_NAME
+        _db = Database(DB_URI, DB_NAME)
+    return _db
+
 
 @app.route('/')
 def hello_world():
     return 'Bot is running! Restricted Content Download Bot by @idfinderpro'
 
+
+WEB_STARTED = __import__("time").time()
+HEARTBEAT_FILE = "heartbeat.txt"   # written by the bot's watchdog every minute
+HEARTBEAT_MAX_AGE = 600            # no heartbeat for 10 min -> unhealthy
+
+
 @app.route('/health')
 def health_check():
-    return {'status': 'healthy', 'service': 'Restricted Content Download Bot'}, 200
+    """Healthy only while the bot itself is alive and talking to Telegram,
+    so the hosting platform can restart the container if the bot is stuck."""
+    import time
+    try:
+        age = time.time() - float(open(HEARTBEAT_FILE).read().strip())
+    except Exception:
+        age = None
+
+    if age is not None and age <= HEARTBEAT_MAX_AGE:
+        return {'status': 'healthy', 'bot_heartbeat_age_s': int(age)}, 200
+    if age is None and time.time() - WEB_STARTED < HEARTBEAT_MAX_AGE:
+        return {'status': 'starting'}, 200  # bot still booting
+    return {'status': 'unhealthy', 'bot_heartbeat_age_s': int(age) if age else None}, 503
+
+
+def _valid_signature(token: str, raw_body: bytes, signature: str) -> bool:
+    secret = hashlib.sha256(token.encode()).digest()
+    expected = hmac.new(secret, raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(signature or "", expected)
 
 
 # Crypto Pay webhook endpoint
 @app.route('/webhook/cryptopay', methods=['POST'])
 def crypto_pay_webhook():
-    """
-    Receive payment confirmations from Crypto Pay API.
-    This webhook is triggered when a user completes a crypto payment.
-    """
-    try:
-        from config import CRYPTO_PAY_API_TOKEN
-        
-        # Get the signature from headers
-        signature = request.headers.get('crypto-pay-api-signature', '')
-        
-        # Get raw body for signature verification
-        raw_body = request.get_data(as_text=True)
-        
-        # Verify signature
-        if CRYPTO_PAY_API_TOKEN:
-            secret = hashlib.sha256(CRYPTO_PAY_API_TOKEN.encode()).digest()
-            expected_signature = hmac.new(secret, raw_body.encode(), hashlib.sha256).hexdigest()
-            
-            if not hmac.compare_digest(signature, expected_signature):
-                print(f"[WEBHOOK] Invalid signature! Expected: {expected_signature}, Got: {signature}")
-                return jsonify({'error': 'Invalid signature'}), 401
-        
-        # Parse the webhook data
-        data = request.get_json()
-        
-        if not data:
-            return jsonify({'error': 'No data'}), 400
-        
-        update_type = data.get('update_type')
-        payload = data.get('payload', {})
-        
-        print(f"[WEBHOOK] Received: {update_type}")
-        
-        if update_type == 'invoice_paid':
-            # Invoice was paid - activate premium
-            invoice_id = payload.get('invoice_id')
-            invoice_payload = payload.get('payload', '')  # Contains "user_id:plan"
-            paid_amount = payload.get('paid_amount') or payload.get('amount')
-            paid_asset = payload.get('paid_asset', 'crypto')
-            
-            print(f"[WEBHOOK] Invoice {invoice_id} paid! Payload: {invoice_payload}")
-            
-            # Parse user_id and plan from payload
-            if ':' in invoice_payload:
-                user_id, plan = invoice_payload.split(':', 1)
-                user_id = int(user_id)
-                
-                # Run async function to activate premium
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                
-                try:
-                    loop.run_until_complete(activate_premium_from_webhook(
-                        invoice_id, user_id, plan, paid_amount, paid_asset
-                    ))
-                finally:
-                    loop.close()
-                
-                return jsonify({'ok': True, 'message': 'Premium activated'}), 200
-            else:
-                print(f"[WEBHOOK] Invalid payload format: {invoice_payload}")
-                return jsonify({'error': 'Invalid payload'}), 400
-        
+    """Receive payment confirmations from Crypto Pay API."""
+    from config import CRYPTO_PAY_API_TOKEN
+
+    # Never accept unsigned payment notifications.
+    if not CRYPTO_PAY_API_TOKEN:
+        return jsonify({'error': 'Crypto Pay not configured'}), 503
+
+    raw_body = request.get_data()
+    signature = request.headers.get('crypto-pay-api-signature', '')
+    if not _valid_signature(CRYPTO_PAY_API_TOKEN, raw_body, signature):
+        print("[WEBHOOK] Rejected request with invalid signature")
+        return jsonify({'error': 'Invalid signature'}), 401
+
+    data = request.get_json(silent=True)
+    if not data:
+        return jsonify({'error': 'No data'}), 400
+
+    if data.get('update_type') != 'invoice_paid':
         return jsonify({'ok': True}), 200
-        
+
+    payload = data.get('payload', {}) or {}
+    invoice_id = payload.get('invoice_id')
+    try:
+        result = run_async(activate_premium_from_webhook(
+            invoice_id,
+            payload.get('paid_amount') or payload.get('amount'),
+            payload.get('paid_asset', 'crypto'),
+        ))
     except Exception as e:
         print(f"[WEBHOOK] Error: {e}")
-        import traceback
-        traceback.print_exc()
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'internal error'}), 500
+
+    return jsonify({'ok': True, 'result': result}), 200
 
 
-async def activate_premium_from_webhook(invoice_id, user_id, plan, paid_amount, paid_asset):
-    """Activate premium subscription from webhook callback"""
-    import time
-    from database.db import db
-    
-    # Plan durations
-    plan_durations = {"1day": 1, "7day": 7, "30day": 30}
-    days = plan_durations.get(plan, 1)
-    
-    # Calculate expiry
-    duration = days * 24 * 60 * 60  # Convert to seconds
-    
-    # Check if user already has premium
-    user = await db.col.find_one({'id': user_id})
-    is_premium = await db.is_premium(user_id)
-    
-    if is_premium and user and user.get('premium_expiry'):
-        current_expiry = user.get('premium_expiry')
-        if current_expiry > time.time():
-            expiry_time = current_expiry + duration
-        else:
-            expiry_time = time.time() + duration
-    else:
-        expiry_time = time.time() + duration
-    
-    # Set premium
-    await db.set_premium(user_id, True, expiry_time)
-    
-    # Update invoice status
-    await db.update_crypto_invoice_status(invoice_id, "paid", time.time())
-    
-    print(f"[WEBHOOK] Premium activated for user {user_id} - {days} days until {expiry_time}")
+async def activate_premium_from_webhook(invoice_id, paid_amount, paid_asset):
+    """Activate premium for a paid invoice. Safe to call more than once."""
+    db = await _get_db()
+
+    # The invoice must be one we created, and it is only processed once
+    # (the "Check Payment" button uses the same atomic claim).
+    invoice = await db.claim_crypto_invoice(invoice_id)
+    if not invoice:
+        print(f"[WEBHOOK] Invoice {invoice_id} unknown or already processed")
+        return 'already_processed'
+
+    user_id = invoice['user_id']
+    days = PLAN_DAYS.get(invoice.get('plan'), 1)
+    expiry = await db.extend_premium(user_id, days)
+    print(f"[WEBHOOK] Premium +{days}d for {user_id} (paid {paid_amount} {paid_asset}), expires {expiry}")
+    return 'activated'
 
 
 if __name__ == "__main__":
     port = int(os.environ.get('PORT', 8080))
     app.run(host='0.0.0.0', port=port, debug=False)
-

@@ -5,6 +5,13 @@ from pyrogram.errors import UserNotParticipant, ChatAdminRequired, UserIsBlocked
 from database.db import db
 from config import ADMINS
 
+
+def get_forward_chat(message):
+    """Chat a message was forwarded from (works with old and new pyrofork)."""
+    origin = getattr(message, "forward_origin", None)
+    chat = getattr(origin, "chat", None) or getattr(origin, "sender_chat", None)
+    return chat or getattr(message, "forward_from_chat", None)
+
 # Store temporary states for multi-step processes
 settings_state = {}
 
@@ -24,11 +31,14 @@ async def settings_menu(client: Client, message: Message):
     send_as_document = await db.get_send_as_document(user_id)
     
     # Format status
-    dest_status = "✅ Set" if destination else "❌ Not Set"
+    dest_count = len(settings.get('forward_destinations') or []) if settings else 0
+    dest_status = f"✅ {dest_count} set" if dest_count else "❌ Not Set"
     caption_status = "✅ Set" if caption else "❌ Not Set"
     thumb_status = "✅ Set" if thumbnail else "❌ Not Set"
     suffix_status = "✅ Set" if suffix else "❌ Not Set"
     upload_type = "📄 Document" if send_as_document else "📤 Media"
+    keep_albums = bool(settings.get('keep_albums')) if settings else False
+    album_status = "✅ On (sent together)" if keep_albums else "❌ Off (one by one)"
     
     # Get replace words settings
     replace_caption = settings.get('replace_caption_words') if settings else None
@@ -47,6 +57,7 @@ Configure how your downloaded files are forwarded to your channel.
 📝 **Filename Suffix:** {suffix_status}
 🔢 **Index Count:** {index_count}
 📦 **Upload Type:** {upload_type}
+🖼 **Albums:** {album_status}
 🔄 **Replace Caption Words:** {replace_caption_status}
 📝 **Replace Filename Words:** {replace_filename_status}
 
@@ -56,10 +67,11 @@ Configure how your downloaded files are forwarded to your channel.
     upload_btn_text = "📄 Send as Document" if not send_as_document else "📤 Send as Media"
     
     buttons = [
-        [InlineKeyboardButton("📤 Upload Destination", callback_data="set_destination"), InlineKeyboardButton("✏️ Set Caption", callback_data="set_caption")],
+        [InlineKeyboardButton("📤 Upload Destination", callback_data="dest_menu"), InlineKeyboardButton("✏️ Set Caption", callback_data="set_caption")],
         [InlineKeyboardButton(upload_btn_text, callback_data="toggle_upload_type"), InlineKeyboardButton("📝 Set Suffix", callback_data="set_suffix")],
         [InlineKeyboardButton("🔢 Set Index Count", callback_data="reset_index"), InlineKeyboardButton("🖼️ Set Thumbnail", callback_data="set_thumbnail")],
-        [InlineKeyboardButton("🔄 Remove/Replace Words", callback_data="replace_words_menu")],
+        [InlineKeyboardButton("🔄 Remove/Replace Words", callback_data="replace_words_menu"), InlineKeyboardButton("🎚️ File Filters", callback_data="set_filters")],
+        [InlineKeyboardButton("🖼 Albums: ON ✅" if keep_albums else "🖼 Albums: OFF ❌", callback_data="toggle_albums")],
         [InlineKeyboardButton("🗑️ Clear All Settings", callback_data="clear_settings"), InlineKeyboardButton("🏠 Main Menu", callback_data="start")]
     ]
     
@@ -67,7 +79,7 @@ Configure how your downloaded files are forwarded to your channel.
 
 
 # Callback handler for settings
-@Client.on_callback_query(filters.regex(r"^(set_|reset_|clear_|back_to_settings|reset_index_to_zero|toggle_upload_type|replace_words_)"))
+@Client.on_callback_query(filters.regex(r"^(set_|reset_|clear_|back_to_settings|reset_index_to_zero|toggle_upload_type|toggle_albums|toggle_filter_|replace_words_)"))
 async def settings_callback_handler(client: Client, query: CallbackQuery):
     """Handle settings button clicks"""
     data = query.data
@@ -306,12 +318,13 @@ Or click Reset to set it back to 0."""
     
     elif data == "clear_settings":
         # Clear all settings
-        await db.set_forward_destination(user_id, None)
+        await db.set_destinations(user_id, [])
         await db.set_custom_caption(user_id, None)
         await db.set_custom_thumbnail(user_id, None)
         await db.set_filename_suffix(user_id, None)
         await db.reset_index_count(user_id)
-        
+        await db.col.update_one({'id': int(user_id)}, {'$set': {'keep_albums': False}})
+
         await query.answer("✅ All settings cleared!", show_alert=True)
         # Refresh settings menu
         await show_settings_menu(client, query.message, user_id, edit=True)
@@ -428,6 +441,14 @@ Configure which file types to forward to your channel.
         # Refresh settings menu
         await show_settings_menu(client, query.message, user_id, edit=True)
     
+    elif data == "toggle_albums":
+        new_value = await db.toggle_keep_albums(user_id)
+        await query.answer(
+            "🖼 Albums ON: posts sent together in the source (up to 10 photos/videos/files) "
+            "arrive as one album." if new_value else
+            "🖼 Albums OFF: every post arrives on its own.", show_alert=True)
+        await show_settings_menu(client, query.message, user_id, edit=True)
+
     elif data == "replace_words_menu":
         #Show replace words submenu
         caption_pattern = await db.get_replace_caption_words(user_id)
@@ -566,11 +587,14 @@ async def show_settings_menu(client: Client, message: Message, user_id: int, edi
     send_as_document = await db.get_send_as_document(user_id)
     
     # Format status
-    dest_status = "✅ Set" if destination else "❌ Not Set"
+    dest_count = len(settings.get('forward_destinations') or []) if settings else 0
+    dest_status = f"✅ {dest_count} set" if dest_count else "❌ Not Set"
     caption_status = "✅ Set" if caption else "❌ Not Set"
     thumb_status = "✅ Set" if thumbnail else "❌ Not Set"
     suffix_status = "✅ Set" if suffix else "❌ Not Set"
     upload_type = "📄 Document" if send_as_document else "📤 Media"
+    keep_albums = bool(settings.get('keep_albums')) if settings else False
+    album_status = "✅ On (sent together)" if keep_albums else "❌ Off (one by one)"
     
     # Get replace words settings
     replace_caption = settings.get('replace_caption_words') if settings else None
@@ -589,6 +613,7 @@ Configure how your downloaded files are forwarded to your channel.
 📝 **Filename Suffix:** {suffix_status}
 🔢 **Index Count:** {index_count}
 📦 **Upload Type:** {upload_type}
+🖼 **Albums:** {album_status}
 🔄 **Replace Caption Words:** {replace_caption_status}
 📝 **Replace Filename Words:** {replace_filename_status}
 
@@ -598,10 +623,11 @@ Configure how your downloaded files are forwarded to your channel.
     upload_btn_text = "📄 Send as Document" if not send_as_document else "📤 Send as Media"
     
     buttons = [
-        [InlineKeyboardButton("📤 Upload Destination", callback_data="set_destination"), InlineKeyboardButton("✏️ Set Caption", callback_data="set_caption")],
+        [InlineKeyboardButton("📤 Upload Destination", callback_data="dest_menu"), InlineKeyboardButton("✏️ Set Caption", callback_data="set_caption")],
         [InlineKeyboardButton(upload_btn_text, callback_data="toggle_upload_type"), InlineKeyboardButton("📝 Set Suffix", callback_data="set_suffix")],
         [InlineKeyboardButton("🔢 Set Index Count", callback_data="reset_index"), InlineKeyboardButton("🖼️ Set Thumbnail", callback_data="set_thumbnail")],
-        [InlineKeyboardButton("🔄 Remove/Replace Words", callback_data="replace_words_menu")],
+        [InlineKeyboardButton("🔄 Remove/Replace Words", callback_data="replace_words_menu"), InlineKeyboardButton("🎚️ File Filters", callback_data="set_filters")],
+        [InlineKeyboardButton("🖼 Albums: ON ✅" if keep_albums else "🖼 Albums: OFF ❌", callback_data="toggle_albums")],
         [InlineKeyboardButton("🗑️ Clear All Settings", callback_data="clear_settings"), InlineKeyboardButton("🏠 Main Menu", callback_data="start")]
     ]
     
@@ -637,10 +663,11 @@ async def handle_settings_input(client: Client, message: Message):
     
     if action == 'set_destination':
         # User should forward a message from their channel
-        if not message.forward_from_chat:
+        forwarded_chat = get_forward_chat(message)
+        if not forwarded_chat:
             return await message.reply("❌ **Please forward a message from your channel/group** where you added me as admin.\n\n💡 **How to forward:**\n1. Go to your channel/group\n2. Select any message\n3. Click Forward\n4. Send it to me")
         
-        chat = message.forward_from_chat
+        chat = forwarded_chat
         chat_id = chat.id
         chat_title = chat.title
         chat_type = str(chat.type)

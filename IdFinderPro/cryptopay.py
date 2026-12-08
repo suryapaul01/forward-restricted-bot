@@ -132,7 +132,10 @@ async def crypto_payment_handler(client: Client, query):
     
     if data.startswith("crypto_pay_"):
         plan = data.replace("crypto_pay_", "")  # 1day, 7day, 30day
-        
+        if plan not in PLAN_DURATIONS:
+            await query.answer("❌ Unknown plan.", show_alert=True)
+            return
+
         # Get USD pricing
         amount_usd = await db.get_global_setting(f'pricing_{plan}_usd', 0.15)
         days = PLAN_DURATIONS.get(plan, 1)
@@ -195,7 +198,8 @@ async def crypto_payment_handler(client: Client, query):
 
         buttons = [
             [InlineKeyboardButton("💳 Pay Now", url=pay_url)],
-            [InlineKeyboardButton("✅ Check Payment", callback_data=f"check_crypto_{invoice_id}")],
+            [InlineKeyboardButton("✅ Check Payment", callback_data=f"check_crypto_{invoice_id}"),
+             InlineKeyboardButton("📋 Copy Invoice ID", copy_text=str(invoice_id))],
             [InlineKeyboardButton("🔙 Back", callback_data=f"premium_payment_{plan}")]
         ]
         
@@ -210,9 +214,9 @@ async def check_crypto_payment(client: Client, query):
     """Check if crypto payment was completed"""
     invoice_id = int(query.data.replace("check_crypto_", ""))
     user_id = query.from_user.id
-    
-    await query.answer("⏳ Checking payment status...", show_alert=False)
-    
+    # Note: a callback query can only be answered once, so every branch below
+    # answers it exactly once.
+
     # Get invoice from database
     db_invoice = await db.get_crypto_invoice(invoice_id)
     
@@ -239,32 +243,18 @@ async def check_crypto_payment(client: Client, query):
     status = invoice.get("status")
     
     if status == "paid":
-        # Payment successful! Activate premium
-        plan = db_invoice.get("plan")
+        # Atomically claim the invoice so the webhook and repeated clicks
+        # can't activate the same payment twice.
+        claimed = await db.claim_crypto_invoice(invoice_id)
+        if not claimed:
+            await query.answer("✅ This payment was already processed!", show_alert=True)
+            return
+
+        plan = claimed.get("plan")
         days = PLAN_DURATIONS.get(plan, 1)
-        
-        # Calculate expiry
-        duration = days * 24 * 60 * 60  # Convert to seconds
-        
-        # Check if user already has premium
-        user = await db.col.find_one({'id': user_id})
-        is_premium_user = await db.is_premium(user_id)
-        
-        if is_premium_user and user.get('premium_expiry'):
-            current_expiry = user.get('premium_expiry')
-            if current_expiry > time.time():
-                expiry_time = current_expiry + duration
-            else:
-                expiry_time = time.time() + duration
-        else:
-            expiry_time = time.time() + duration
-        
-        # Set premium
-        await db.set_premium(user_id, True, expiry_time)
-        
-        # Update invoice status
-        await db.update_crypto_invoice_status(invoice_id, "paid", time.time())
-        
+        expiry_time = await db.extend_premium(user_id, days)
+        await query.answer("✅ Payment confirmed!")
+
         # Get payment details
         paid_amount = invoice.get("paid_amount", invoice.get("amount"))
         paid_asset = invoice.get("paid_asset", "crypto")
@@ -289,6 +279,8 @@ Thank you for your purchase! 🎉
         
         buttons = [[InlineKeyboardButton("🏠 Main Menu", callback_data="start")]]
         await query.message.edit_text(success_text, reply_markup=InlineKeyboardMarkup(buttons))
+        from utils.rich import celebrate
+        await celebrate(client, user_id, f"🎉 **Premium active for {days} day(s)!**")
         
     elif status == "expired":
         await db.update_crypto_invoice_status(invoice_id, "expired")

@@ -1,7 +1,7 @@
 from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from database.db import db
-from config import ADMINS
+from config import ADMINS, is_admin
 
 # State to track user input for global config
 globalconfig_state = {}
@@ -35,6 +35,10 @@ Manage bot-wide settings and pricing.
 @Client.on_callback_query(filters.regex(r"^gc_"))
 async def globalconfig_callback_handler(client: Client, query):
     """Handle global config callbacks"""
+    # Admin-only menu: callback data can be forged, so check every press.
+    if not is_admin(query.from_user.id):
+        await query.answer("❌ Admin only!", show_alert=True)
+        return
     data = query.data
     user_id = query.from_user.id
     
@@ -48,17 +52,35 @@ async def globalconfig_callback_handler(client: Client, query):
 • **7 Days:** ₹{settings.get('pricing_7day', 40)}
 • **30 Days:** ₹{settings.get('pricing_30day', 100)}
 
+**Telegram Stars:**
+• **1 Day:** {settings.get('pricing_1day_stars', 15)} ⭐
+• **7 Days:** {settings.get('pricing_7day_stars', 50)} ⭐
+• **30 Days:** {settings.get('pricing_30day_stars', 120)} ⭐
+• **Monthly auto-renew:** {settings.get('pricing_sub_stars', 100)} ⭐
+
 Select which price to edit:"""
         
         buttons = [
             [InlineKeyboardButton("1 Day Price", callback_data="gc_edit_pricing_1day")],
             [InlineKeyboardButton("7 Days Price", callback_data="gc_edit_pricing_7day")],
             [InlineKeyboardButton("30 Days Price", callback_data="gc_edit_pricing_30day")],
+            [InlineKeyboardButton("⭐ 1 Day", callback_data="gc_edit_stars_1day"),
+             InlineKeyboardButton("⭐ 7 Days", callback_data="gc_edit_stars_7day"),
+             InlineKeyboardButton("⭐ 30 Days", callback_data="gc_edit_stars_30day")],
+            [InlineKeyboardButton("⭐ Monthly auto-renew", callback_data="gc_edit_stars_sub")],
             [InlineKeyboardButton("🔙 Back", callback_data="gc_menu")]
         ]
         
         await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(buttons))
     
+    elif data.startswith("gc_edit_stars_"):
+        plan = data.removeprefix("gc_edit_stars_")
+        globalconfig_state[user_id] = {'action': 'edit_stars', 'plan': plan}
+        name = "Monthly auto-renew" if plan == "sub" else plan.replace("day", " Day(s)")
+        await query.message.edit_text(
+            f"**⭐ Edit {name} price in Telegram Stars**\n\nSend a whole number, e.g. `50`.\n\nSend /cancel to cancel.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="gc_pricing")]]))
+
     elif data.startswith("gc_edit_pricing_"):
         plan = data.split("_")[-1]  # 1day, 7day, or 30day
         globalconfig_state[user_id] = {'action': 'edit_pricing', 'plan': plan}
@@ -194,6 +216,15 @@ async def handle_globalconfig_input(client: Client, message: Message):
         except ValueError:
             await message.reply("❌ **Invalid input!**\n\nPlease send a number (e.g., 50)")
     
+    elif state['action'] == 'edit_stars':
+        text = message.text.strip()
+        if not text.isdigit() or not 1 <= int(text) <= 100000:
+            return await message.reply("❌ **Send a whole number of Stars between 1 and 100000.**")
+        plan = state['plan']
+        await db.set_global_setting(f"pricing_{plan}_stars", int(text))
+        del globalconfig_state[user_id]
+        await message.reply(f"✅ **Stars price updated:** {plan} → {int(text)} ⭐")
+
     elif state['action'] == 'edit_admin':
         admin_handle = message.text.strip()
         

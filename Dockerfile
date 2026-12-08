@@ -1,9 +1,10 @@
 FROM python:3.12.1-slim-bookworm
 WORKDIR /app
 
-# Install system dependencies
+# Install system dependencies (ffmpeg = playable video parts for files over 2 GB)
 RUN apt-get update && apt-get install -y \
     gcc \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy and install Python dependencies
@@ -17,5 +18,5 @@ COPY . .
 # Create downloads directory
 RUN mkdir -p downloads
 
-# Run both Flask app and bot
-CMD gunicorn app:app --bind 0.0.0.0:$PORT & python3 bot.py
+# Web server + bot; start.sh restarts the bot automatically if it stops
+CMD ["bash", "start.sh"]

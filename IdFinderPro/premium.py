@@ -1,13 +1,10 @@
 import time
-import random
+import secrets
 import string
 from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from database.db import db
-from config import ADMINS
-
-# Store active redeem codes (in production, use database)
-redeem_codes = {}
+from config import ADMINS, is_admin
 
 # Store generation state for multi-code generation
 generation_state = {}
@@ -31,6 +28,7 @@ async def generate_redeem_code(client: Client, message: Message):
 async def premium_menu(client: Client, message: Message):
     is_premium_user = await db.is_premium(message.from_user.id)
     downloads_today = await db.get_download_count(message.from_user.id)
+    daily_limit = await db.get_daily_limit(message.from_user.id)
     
     if is_premium_user:
         user = await db.col.find_one({'id': message.from_user.id})
@@ -66,7 +64,7 @@ Want to extend your premium membership?"""
         text = f"""**💎 Premium Membership**
 
 **Current Plan:** 🆓 Free
-**Usage:** {downloads_today}/10 today
+**Usage:** {downloads_today}/{daily_limit} today
 
 **Premium Benefits:**
 ✅ **Unlimited downloads** (no daily limit)
@@ -91,42 +89,18 @@ async def redeem_code(client: Client, message: Message):
     except:
         return await message.reply("**Usage:** `/redeem <code>`\n\nExample: `/redeem ABC123`")
     
-    if code not in redeem_codes:
+    # Atomically consume the code (works across restarts, can't be used twice)
+    code_info = await db.use_redeem_code(code)
+    if not code_info:
         return await message.reply("❌ **Invalid or expired code!**")
-    
-    # Get code info
-    code_info = redeem_codes[code]
+
     days = code_info['days']
-    
-    # Check if user already has premium
-    user = await db.col.find_one({'id': message.from_user.id})
-    is_premium_user = await db.is_premium(message.from_user.id)
-    
-    # Calculate new expiry time
-    duration = days * 24 * 60 * 60  # Convert to seconds
-    
-    if is_premium_user and user.get('premium_expiry'):
-        # Extend existing subscription
-        current_expiry = user.get('premium_expiry')
-        if current_expiry > time.time():
-            # Add to existing time
-            expiry_time = current_expiry + duration
-            status_msg = "extended"
-        else:
-            # Expired, start fresh
-            expiry_time = time.time() + duration
-            status_msg = "activated"
-    else:
-        # New subscription
-        expiry_time = time.time() + duration
-        status_msg = "activated"
-    
-    # Set premium
-    await db.set_premium(message.from_user.id, True, expiry_time)
-    
-    # Remove used code
-    del redeem_codes[code]
-    
+    if not await db.is_user_exist(message.from_user.id):
+        await db.add_user(message.from_user.id, message.from_user.first_name)
+    was_premium = await db.is_premium(message.from_user.id)
+    expiry_time = await db.extend_premium(message.from_user.id, days)
+    status_msg = "extended" if was_premium else "activated"
+
     from datetime import datetime
     expiry_date = datetime.fromtimestamp(expiry_time).strftime('%Y-%m-%d %H:%M:%S')
     
@@ -234,12 +208,8 @@ async def handle_code_amount(client: Client, message: Message):
     codes = []
     codes_plain = []  # For display in mono format
     for _ in range(amount):
-        code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
-        redeem_codes[code] = {
-            'days': days,
-            'generated_by': user_id,
-            'generated_at': time.time()
-        }
+        code = ''.join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(10))
+        await db.add_redeem_code(code, days, user_id)
         codes.append(f"`/redeem {code}`")  # Mono style for easy copying
         codes_plain.append(f"/redeem {code}")
     
@@ -283,6 +253,12 @@ async def handle_code_amount(client: Client, message: Message):
 @Client.on_callback_query(filters.regex(r"^(gen_|removepremium_)"))
 async def premium_callback_handler(client: Client, query):
     data = query.data
+
+    # These buttons are admin tools: anyone can send arbitrary callback data
+    # from a user client, so always check who pressed them.
+    if not is_admin(query.from_user.id):
+        await query.answer("❌ Admin only!", show_alert=True)
+        return
     
     if data.startswith("gen_"):
         days = int(data.split("_")[1])
