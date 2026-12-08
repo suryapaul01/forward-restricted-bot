@@ -16,69 +16,59 @@ def get_forward_chat(message):
 settings_state = {}
 
 # Settings command
+async def settings_view(user_id):
+    """Text + buttons of the main settings menu."""
+    from utils.rich import table
+    settings = await db.get_user_settings(user_id) or {}
+    send_as_document = await db.get_send_as_document(user_id)
+    keep_albums = bool(settings.get('keep_albums'))
+    dest_count = len(settings.get('forward_destinations') or [])
+    off = [k for k in ("text", "document", "video", "photo", "audio", "voice", "animation", "sticker", "poll")
+           if not settings.get(f"filter_{k}", True)]
+
+    def state(value):
+        return "On" if value else "-"
+
+    rows = [
+        ("Destinations", str(dest_count) if dest_count else "-"),
+        ("Caption", state(settings.get('custom_caption'))),
+        ("Thumbnail", state(settings.get('custom_thumbnail'))),
+        ("Name suffix", state(settings.get('filename_suffix'))),
+        ("Index count", str(settings.get('index_count', 0))),
+        ("Send as", "Document" if send_as_document else "Media"),
+        ("Albums", "On" if keep_albums else "Off"),
+        ("Words: caption", state(settings.get('replace_caption_words'))),
+        ("Words: name", state(settings.get('replace_filename_words'))),
+        ("File types", f"{9 - len(off)}/9"),
+    ]
+    text = ("⚙️ **Your settings**\n"
+            "<blockquote>How your downloads are named, captioned and delivered. "
+            "Tap a button to change it.</blockquote>\n"
+            + table(("Setting", "Now"), rows))
+    buttons = [
+        [InlineKeyboardButton("📤 Destinations", callback_data="dest_menu"),
+         InlineKeyboardButton("✏️ Caption", callback_data="set_caption")],
+        [InlineKeyboardButton("🖼 Thumbnail", callback_data="set_thumbnail"),
+         InlineKeyboardButton("📝 Name suffix", callback_data="set_suffix")],
+        [InlineKeyboardButton("📄 Send as Document" if not send_as_document else "🎬 Send as Media",
+                              callback_data="toggle_upload_type"),
+         InlineKeyboardButton("🔢 Index count", callback_data="reset_index")],
+        [InlineKeyboardButton("🔄 Replace words", callback_data="replace_words_menu"),
+         InlineKeyboardButton("🎚 File types", callback_data="set_filters")],
+        [InlineKeyboardButton("🖼 Albums: ON ✅" if keep_albums else "🖼 Albums: OFF ❌", callback_data="toggle_albums")],
+        [InlineKeyboardButton("🗑 Reset all", callback_data="clear_settings"),
+         InlineKeyboardButton("🏠 Home", callback_data="start")],
+    ]
+    return text, InlineKeyboardMarkup(buttons)
+
+
 @Client.on_message(filters.private & filters.command(["settings"]))
 async def settings_menu(client: Client, message: Message):
     """Main settings menu"""
-    user_id = message.from_user.id
-    settings = await db.get_user_settings(user_id)
-    
-    # Get current settings status
-    destination = settings.get('forward_destination') if settings else None
-    caption = settings.get('custom_caption') if settings else None
-    thumbnail = settings.get('custom_thumbnail') if settings else None
-    suffix = settings.get('filename_suffix') if settings else None
-    index_count = settings.get('index_count', 0) if settings else 0
-    send_as_document = await db.get_send_as_document(user_id)
-    
-    # Format status
-    dest_count = len(settings.get('forward_destinations') or []) if settings else 0
-    dest_status = f"✅ {dest_count} set" if dest_count else "❌ Not Set"
-    caption_status = "✅ Set" if caption else "❌ Not Set"
-    thumb_status = "✅ Set" if thumbnail else "❌ Not Set"
-    suffix_status = "✅ Set" if suffix else "❌ Not Set"
-    upload_type = "📄 Document" if send_as_document else "📤 Media"
-    keep_albums = bool(settings.get('keep_albums')) if settings else False
-    album_status = "✅ On (sent together)" if keep_albums else "❌ Off (one by one)"
-    
-    # Get replace words settings
-    replace_caption = settings.get('replace_caption_words') if settings else None
-    replace_filename = settings.get('replace_filename_words') if settings else None
-    replace_caption_status = "✅ Set" if replace_caption else "❌ Not Set"
-    replace_filename_status = "✅ Set" if replace_filename else "❌ Not Set"
-    
-    settings_text = f"""**⚙️ Forward Settings**
-
-Configure how your downloaded files are forwarded to your channel.
-
-**Current Settings:**
-📤 **Upload Destination:** {dest_status}
-✏️ **Custom Caption:** {caption_status}
-🖼️ **Custom Thumbnail:** {thumb_status}
-📝 **Filename Suffix:** {suffix_status}
-🔢 **Index Count:** {index_count}
-📦 **Upload Type:** {upload_type}
-🖼 **Albums:** {album_status}
-🔄 **Replace Caption Words:** {replace_caption_status}
-📝 **Replace Filename Words:** {replace_filename_status}
-
-**Click a button below to configure:**"""
-
-    # Choose button text based on current setting
-    upload_btn_text = "📄 Send as Document" if not send_as_document else "📤 Send as Media"
-    
-    buttons = [
-        [InlineKeyboardButton("📤 Upload Destination", callback_data="dest_menu"), InlineKeyboardButton("✏️ Set Caption", callback_data="set_caption")],
-        [InlineKeyboardButton(upload_btn_text, callback_data="toggle_upload_type"), InlineKeyboardButton("📝 Set Suffix", callback_data="set_suffix")],
-        [InlineKeyboardButton("🔢 Set Index Count", callback_data="reset_index"), InlineKeyboardButton("🖼️ Set Thumbnail", callback_data="set_thumbnail")],
-        [InlineKeyboardButton("🔄 Remove/Replace Words", callback_data="replace_words_menu"), InlineKeyboardButton("🎚️ File Filters", callback_data="set_filters")],
-        [InlineKeyboardButton("🖼 Albums: ON ✅" if keep_albums else "🖼 Albums: OFF ❌", callback_data="toggle_albums")],
-        [InlineKeyboardButton("🗑️ Clear All Settings", callback_data="clear_settings"), InlineKeyboardButton("🏠 Main Menu", callback_data="start")]
-    ]
-    
-    await message.reply(settings_text, reply_markup=InlineKeyboardMarkup(buttons))
+    text, markup = await settings_view(message.from_user.id)
+    await message.reply(text, reply_markup=markup)
 
 
-# Callback handler for settings
 @Client.on_callback_query(filters.regex(r"^(set_|reset_|clear_|back_to_settings|reset_index_to_zero|toggle_upload_type|toggle_albums|toggle_filter_|replace_words_)"))
 async def settings_callback_handler(client: Client, query: CallbackQuery):
     """Handle settings button clicks"""
@@ -575,77 +565,15 @@ Set find:replace rules for filenames.
 
 
 async def show_settings_menu(client: Client, message: Message, user_id: int, edit: bool = False):
-    """Show settings menu"""
-    settings = await db.get_user_settings(user_id)
-    
-    # Get current settings status
-    destination = settings.get('forward_destination') if settings else None
-    caption = settings.get('custom_caption') if settings else None
-    thumbnail = settings.get('custom_thumbnail') if settings else None
-    suffix = settings.get('filename_suffix') if settings else None
-    index_count = settings.get('index_count', 0) if settings else 0
-    send_as_document = await db.get_send_as_document(user_id)
-    
-    # Format status
-    dest_count = len(settings.get('forward_destinations') or []) if settings else 0
-    dest_status = f"✅ {dest_count} set" if dest_count else "❌ Not Set"
-    caption_status = "✅ Set" if caption else "❌ Not Set"
-    thumb_status = "✅ Set" if thumbnail else "❌ Not Set"
-    suffix_status = "✅ Set" if suffix else "❌ Not Set"
-    upload_type = "📄 Document" if send_as_document else "📤 Media"
-    keep_albums = bool(settings.get('keep_albums')) if settings else False
-    album_status = "✅ On (sent together)" if keep_albums else "❌ Off (one by one)"
-    
-    # Get replace words settings
-    replace_caption = settings.get('replace_caption_words') if settings else None
-    replace_filename = settings.get('replace_filename_words') if settings else None
-    replace_caption_status = f"✅ {replace_caption[:20]}..." if replace_caption and len(replace_caption) > 20 else (f"✅ {replace_caption}" if replace_caption else "❌ Not Set")
-    replace_filename_status = f"✅ {replace_filename[:20]}..." if replace_filename and len(replace_filename) > 20 else (f"✅ {replace_filename}" if replace_filename else "❌ Not Set")
-    
-    settings_text = f"""**⚙️ Forward Settings**
-
-Configure how your downloaded files are forwarded to your channel.
-
-**Current Settings:**
-📤 **Upload Destination:** {dest_status}
-✏️ **Custom Caption:** {caption_status}
-🖼️ **Custom Thumbnail:** {thumb_status}
-📝 **Filename Suffix:** {suffix_status}
-🔢 **Index Count:** {index_count}
-📦 **Upload Type:** {upload_type}
-🖼 **Albums:** {album_status}
-🔄 **Replace Caption Words:** {replace_caption_status}
-📝 **Replace Filename Words:** {replace_filename_status}
-
-**Click a button below to configure:**"""
-
-    # Choose button text based on current setting
-    upload_btn_text = "📄 Send as Document" if not send_as_document else "📤 Send as Media"
-    
-    buttons = [
-        [InlineKeyboardButton("📤 Upload Destination", callback_data="dest_menu"), InlineKeyboardButton("✏️ Set Caption", callback_data="set_caption")],
-        [InlineKeyboardButton(upload_btn_text, callback_data="toggle_upload_type"), InlineKeyboardButton("📝 Set Suffix", callback_data="set_suffix")],
-        [InlineKeyboardButton("🔢 Set Index Count", callback_data="reset_index"), InlineKeyboardButton("🖼️ Set Thumbnail", callback_data="set_thumbnail")],
-        [InlineKeyboardButton("🔄 Remove/Replace Words", callback_data="replace_words_menu"), InlineKeyboardButton("🎚️ File Filters", callback_data="set_filters")],
-        [InlineKeyboardButton("🖼 Albums: ON ✅" if keep_albums else "🖼 Albums: OFF ❌", callback_data="toggle_albums")],
-        [InlineKeyboardButton("🗑️ Clear All Settings", callback_data="clear_settings"), InlineKeyboardButton("🏠 Main Menu", callback_data="start")]
-    ]
-    
+    """Show the settings menu (edit the message in place when edit=True)."""
+    text, markup = await settings_view(user_id)
     if edit:
         try:
-            await message.edit_text(settings_text, reply_markup=InlineKeyboardMarkup(buttons))
+            return await message.edit_text(text, reply_markup=markup)
         except Exception as e:
-            # Handle MESSAGE_NOT_MODIFIED error (content is same)
             if "MESSAGE_NOT_MODIFIED" in str(e):
-                pass  # Ignore, message is already correct
-            else:
-                # For other errors, try to send a new message
-                try:
-                    await message.reply(settings_text, reply_markup=InlineKeyboardMarkup(buttons))
-                except:
-                    pass
-    else:
-        await message.reply(settings_text, reply_markup=InlineKeyboardMarkup(buttons))
+                return
+    await message.reply(text, reply_markup=markup)
 
 
 # Handle incoming messages for settings configuration

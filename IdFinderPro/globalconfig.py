@@ -9,28 +9,36 @@ globalconfig_state = {}
 @Client.on_message(filters.private & filters.command(["globalconfig"]) & filters.user(ADMINS))
 async def globalconfig_menu(client: Client, message: Message):
     """Global configuration menu (admin only)"""
-    settings = await db.get_all_global_settings()
-    
-    text = f"""**⚙️ Global Configuration**
+    text, markup = await main_menu()
+    await message.reply(text, reply_markup=markup)
 
-Manage bot-wide settings and pricing.
 
-**Current Settings:**
-• **1 Day Price:** ₹{settings.get('pricing_1day', 10)}
-• **7 Days Price:** ₹{settings.get('pricing_7day', 40)}
-• **30 Days Price:** ₹{settings.get('pricing_30day', 100)}
-• **Admin Handle:** {settings.get('admin_telegram_handle', '@tataa_sumo')}
-• **Free Daily Limit:** {settings.get('free_daily_limit', 10)} downloads
-• **Premium Daily Limit:** {settings.get('premium_daily_limit', 'Unlimited')}"""
-    
-    buttons = [
-        [InlineKeyboardButton("💰 Edit Pricing", callback_data="gc_pricing")],
-        [InlineKeyboardButton("👤 Edit Admin Handle", callback_data="gc_admin")],
-        [InlineKeyboardButton("📊 Edit Limits", callback_data="gc_limits")],
-        [InlineKeyboardButton("🏠 Back to Admin", callback_data="admin_panel")]
+async def main_menu():
+    from utils.rich import table
+    s = await db.get_all_global_settings()
+    rows = [
+        ("1 Day", f"Rs {s.get('pricing_1day', 10)}", f"{s.get('pricing_1day_stars', 15)}"),
+        ("7 Days", f"Rs {s.get('pricing_7day', 40)}", f"{s.get('pricing_7day_stars', 50)}"),
+        ("30 Days", f"Rs {s.get('pricing_30day', 100)}", f"{s.get('pricing_30day_stars', 120)}"),
+        ("Monthly", "-", f"{s.get('pricing_sub_stars', 100)}"),
     ]
-    
-    await message.reply(text, reply_markup=InlineKeyboardMarkup(buttons))
+    limits = [
+        ("Free/day", str(s.get('free_daily_limit', 10))),
+        ("Premium/day", str(s.get('premium_daily_limit', 999999))),
+        ("Admin", str(s.get('admin_telegram_handle', '@tataa_sumo'))),
+    ]
+    text = ("⚙️ **Global configuration**" + chr(10) + "💰 **Prices**" + chr(10)
+            + table(("Plan", "UPI", "Stars"), rows, align="lrr") + chr(10)
+            + "📊 **Limits**" + chr(10) + table(("", ""), limits))
+    buttons = [
+        [InlineKeyboardButton("💰 Prices", callback_data="gc_pricing"),
+         InlineKeyboardButton("📊 Limits", callback_data="gc_limits")],
+        [InlineKeyboardButton("👤 Admin handle", callback_data="gc_admin"),
+         InlineKeyboardButton("🎁 Rewards", callback_data="rwa_menu")],
+        [InlineKeyboardButton("🏠 Admin panel", callback_data="admin_panel")],
+    ]
+    return text, InlineKeyboardMarkup(buttons)
+
 
 @Client.on_callback_query(filters.regex(r"^gc_"))
 async def globalconfig_callback_handler(client: Client, query):
@@ -156,30 +164,9 @@ Send /cancel to cancel."""
         await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(buttons))
     
     elif data == "gc_menu":
-        # Return to main globalconfig menu
-        settings = await db.get_all_global_settings()
-        
-        text = f"""**⚙️ Global Configuration**
+        text, markup = await main_menu()
+        await query.message.edit_text(text, reply_markup=markup)
 
-Manage bot-wide settings and pricing.
-
-**Current Settings:**
-• **1 Day Price:** ₹{settings.get('pricing_1day', 10)}
-• **7 Days Price:** ₹{settings.get('pricing_7day', 40)}
-• **30 Days Price:** ₹{settings.get('pricing_30day', 100)}
-• **Admin Handle:** {settings.get('admin_telegram_handle', '@tataa_sumo')}
-• **Free Daily Limit:** {settings.get('free_daily_limit', 10)} downloads
-• **Premium Daily Limit:** {settings.get('premium_daily_limit', 'Unlimited')}"""
-        
-        buttons = [
-            [InlineKeyboardButton("💰 Edit Pricing", callback_data="gc_pricing")],
-            [InlineKeyboardButton("👤 Edit Admin Handle", callback_data="gc_admin")],
-            [InlineKeyboardButton("📊 Edit Limits", callback_data="gc_limits")],
-            [InlineKeyboardButton("🏠 Back to Admin", callback_data="admin_panel")]
-        ]
-        
-        await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(buttons))
-    
     await query.answer()
 
 # Handle global config input

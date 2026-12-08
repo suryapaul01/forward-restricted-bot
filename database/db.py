@@ -60,11 +60,27 @@ class Database:
         await self.col.delete_many({'id': int(user_id)})
 
     async def set_session(self, id, session):
-        await self.col.update_one({'id': int(id)}, {'$set': {'session': session}})
+        from utils.secure import encrypt
+        await self.col.update_one({'id': int(id)}, {'$set': {'session': encrypt(session)}})
 
     async def get_session(self, id):
-        user = await self.col.find_one({'id': int(id)})
-        return user.get('session') if user else None
+        """The user's session string (decrypted), or None if not logged in."""
+        from utils.secure import decrypt
+        user = await self.col.find_one({'id': int(id)}, {'session': 1})
+        return decrypt(user.get('session')) if user else None
+
+    async def encrypt_old_sessions(self):
+        """Encrypt sessions saved before encryption existed. Returns how many."""
+        from utils.secure import AVAILABLE, PREFIX, encrypt
+        if not AVAILABLE:
+            return 0
+        count = 0
+        async for user in self.col.find({'session': {'$type': 'string', '$not': {'$regex': f'^{PREFIX}'}}},
+                                        {'id': 1, 'session': 1}):
+            if user.get('session'):
+                await self.col.update_one({'_id': user['_id']}, {'$set': {'session': encrypt(user['session'])}})
+                count += 1
+        return count
     
     # Premium membership methods
     async def set_premium(self, user_id, is_premium, expiry_timestamp=None):
@@ -123,10 +139,70 @@ class Database:
 
     # Download tracking for rate limiting
     async def get_daily_limit(self, user_id):
-        """Daily download limit for this user (from /globalconfig)."""
+        """Daily download limit for this user (from /globalconfig), plus today's
+        bonus downloads (shortlink token)."""
         if await self.is_premium(user_id):
             return int(await self.get_global_setting('premium_daily_limit', 999999))
-        return int(await self.get_global_setting('free_daily_limit', 10))
+        return int(await self.get_global_setting('free_daily_limit', 10)) + await self.get_bonus_today(user_id)
+
+    # ------------------------------------------------------------------
+    # Rewards: bonus downloads, referrals
+    # ------------------------------------------------------------------
+    async def get_bonus_today(self, user_id):
+        from datetime import date
+        user = await self.col.find_one({'id': int(user_id)}, {'bonus_date': 1, 'bonus_downloads': 1})
+        if user and user.get('bonus_date') == str(date.today()):
+            return int(user.get('bonus_downloads') or 0)
+        return 0
+
+    async def add_bonus_today(self, user_id, amount):
+        """Extra downloads for today only. Returns today's bonus total."""
+        from datetime import date
+        today = str(date.today())
+        uid = int(user_id)
+        await self.col.update_one({'id': uid, 'bonus_date': {'$ne': today}},
+                                  {'$set': {'bonus_date': today, 'bonus_downloads': 0}})
+        user = await self.col.find_one_and_update(
+            {'id': uid}, {'$inc': {'bonus_downloads': int(amount)}}, return_document=True)
+        return int((user or {}).get('bonus_downloads') or 0)
+
+    async def add_referral(self, user_id, referrer_id):
+        """Link a new user to whoever invited them. Returns the referrer's new
+        referral count, or None if it doesn't count (self, unknown, already set)."""
+        uid, ref = int(user_id), int(referrer_id)
+        if uid == ref or not await self.is_user_exist(ref):
+            return None
+        result = await self.col.update_one({'id': uid, 'referred_by': None}, {'$set': {'referred_by': ref}})
+        if not result.modified_count:
+            return None
+        user = await self.col.find_one_and_update(
+            {'id': ref}, {'$inc': {'referrals': 1}}, return_document=True)
+        return int(user.get('referrals') or 0)
+
+    async def referral_stats(self, user_id):
+        user = await self.col.find_one({'id': int(user_id)},
+                                       {'referrals': 1, 'referral_days_earned': 1}) or {}
+        return int(user.get('referrals') or 0), int(user.get('referral_days_earned') or 0)
+
+    async def top_referrers(self, limit=10):
+        cursor = self.col.find({'referrals': {'$gt': 0}}, {'id': 1, 'name': 1, 'referrals': 1}) \
+            .sort('referrals', -1).limit(limit)
+        return [u async for u in cursor]
+
+    async def get_user(self, user_id):
+        return await self.col.find_one({'id': int(user_id)})
+
+    # Shortlink tokens
+    async def create_token(self, token, user_id):
+        import time
+        await self.db.tokens.insert_one({'_id': token, 'user_id': int(user_id), 'created': time.time(), 'used': False})
+
+    async def use_token(self, token, user_id, max_age):
+        """Mark a token used. Returns the token doc, or None if invalid / used / expired."""
+        import time
+        return await self.db.tokens.find_one_and_update(
+            {'_id': token, 'user_id': int(user_id), 'used': False, 'created': {'$gt': time.time() - max_age}},
+            {'$set': {'used': True, 'used_at': time.time()}})
 
     async def reserve_download(self, user_id, limit):
         """Atomically take one download slot for today.
@@ -398,7 +474,13 @@ class Database:
             'admin_telegram_handle': '@tataa_sumo',
             'help_footer': 'For support, contact admin',
             'free_daily_limit': 10,
-            'premium_daily_limit': 999999
+            'premium_daily_limit': 999999,
+            'referral_target': 5,        # invites needed for one reward
+            'referral_days': 1,          # Premium days per reward
+            'token_enabled': False,      # shortlink tokens for free users
+            'token_bonus': 10,           # extra downloads per token (today only)
+            'shortlink_url': '',         # e.g. gplinks.com (AdLinkFly-style API)
+            'shortlink_api': ''
         }
         
         for key, value in defaults.items():
@@ -646,6 +728,37 @@ class Database:
 
     async def get_saved_jobs(self):
         return [j async for j in self.db.jobs.find({})]
+
+    # ------------------------------------------------------------------
+    # Download queue (links waiting while the user's batch runs)
+    # ------------------------------------------------------------------
+    async def queue_add(self, data):
+        import time, uuid
+        data['_id'] = uuid.uuid4().hex[:10]
+        data['added'] = time.time()
+        await self.db.queue.insert_one(data)
+        return data['_id']
+
+    async def queue_list(self, user_id):
+        return [q async for q in self.db.queue.find({'user_id': int(user_id)}).sort('added', 1)]
+
+    async def queue_count(self, user_id):
+        return await self.db.queue.count_documents({'user_id': int(user_id)})
+
+    async def queue_pop(self, user_id):
+        """Take the user's oldest waiting link out of the queue."""
+        return await self.db.queue.find_one_and_delete({'user_id': int(user_id)}, sort=[('added', 1)])
+
+    async def queue_remove(self, user_id, item_id):
+        result = await self.db.queue.delete_one({'user_id': int(user_id), '_id': item_id})
+        return result.deleted_count > 0
+
+    async def queue_clear(self, user_id):
+        result = await self.db.queue.delete_many({'user_id': int(user_id)})
+        return result.deleted_count
+
+    async def queue_users(self):
+        return await self.db.queue.distinct('user_id')
 
     # ------------------------------------------------------------------
     # Telegram Stars payments

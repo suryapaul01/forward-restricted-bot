@@ -88,6 +88,12 @@ class Bot(Client):
 
         cleanup_download_root()
         await db.init_global_settings()
+        try:
+            migrated = await db.encrypt_old_sessions()
+            if migrated:
+                print(f'🔐 Encrypted {migrated} old login session(s)')
+        except Exception as e:
+            print(f'⚠️  Could not encrypt old sessions: {e}')
 
         # Premium emoji chosen by the admin (/setemoji) + message effects
         set_emoji_map(await db.get_custom_emoji_map())
@@ -106,6 +112,10 @@ class Bot(Client):
             BotCommand("premium", "💎 Premium membership"),
             BotCommand("subscription", "⭐ Monthly Stars subscription"),
             BotCommand("redeem", "🎟 Redeem premium code"),
+            BotCommand("queue", "📋 Links waiting their turn"),
+            BotCommand("refer", "🎁 Invite friends, earn Premium"),
+            BotCommand("gift", "💝 Gift Premium days"),
+            BotCommand("token", "🎟 Free extra downloads today"),
             BotCommand("cancel", "⏹ Cancel download"),
         ]
         await self.set_bot_commands(user_commands)
@@ -123,6 +133,7 @@ class Bot(Client):
                     BotCommand("generate", "🎟 Generate redeem codes"),
                     BotCommand("premiumlist", "💎 Premium users"),
                     BotCommand("globalconfig", "⚙️ Prices & limits"),
+                    BotCommand("rewards", "🎁 Referral & token settings"),
                     BotCommand("forcesub", "📢 Force-subscribe channels"),
                     BotCommand("addupi", "💳 UPI details"),
                     BotCommand("setemoji", "✨ Map premium emoji"),

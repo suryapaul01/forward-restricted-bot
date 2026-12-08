@@ -19,6 +19,8 @@ Download engine: fetches posts (single or ranges) and delivers them to the user.
 * The same engine runs auto-sync passes (quiet jobs, see utils/autosync.py).
 """
 import asyncio
+import contextlib
+import heapq
 import os
 import re
 import shutil
@@ -40,7 +42,7 @@ from config import (
 )
 from database.db import db
 from utils.links import PostLink
-from utils.rich import celebrate, esc, fmt_size, fmt_time, progress_bar
+from utils.rich import celebrate, esc, fmt_size, fmt_time, progress_bar, table
 from utils import splitter
 
 DOWNLOAD_ROOT = "downloads"
@@ -49,13 +51,61 @@ MAX_CONCURRENT_SYNCS = int(os.environ.get("MAX_CONCURRENT_SYNCS", "2"))
 STATUS_EDIT_INTERVAL = 5  # seconds between progress edits (Telegram flood limits)
 MAX_RESUMES = 3           # a batch that crashes the bot this many times is dropped
 
-JOBS = {}  # user_id -> Job (one active batch per user)
+QUEUE_FREE = int(os.environ.get("QUEUE_FREE", "3"))          # links waiting per free user
+QUEUE_PREMIUM = int(os.environ.get("QUEUE_PREMIUM", "10"))   # links waiting per Premium user
+
+JOBS = {}  # user_id -> Job (one active batch per user, the rest wait in the queue)
 _slots = {}
+
+
+class PrioritySlots:
+    """Like a semaphore, but waiting Premium batches get the next free slot
+    before free ones (same priority: first come, first served)."""
+
+    def __init__(self, size):
+        self.free = size
+        self.waiting = []  # heap of (priority, seq, future)
+        self._seq = 0
+
+    @property
+    def queued(self):
+        return sum(1 for *_, fut in self.waiting if not fut.done())
+
+    async def acquire(self, priority, job=None):
+        if self.free > 0 and not self.queued:
+            self.free -= 1
+            return
+        fut = asyncio.get_running_loop().create_future()
+        self._seq += 1
+        heapq.heappush(self.waiting, (priority, self._seq, fut))
+        try:
+            while True:
+                done, _ = await asyncio.wait({fut}, timeout=2)
+                if done:
+                    return
+                if job is not None and job.cancelled:  # /cancel while waiting
+                    fut.cancel()
+                    raise Cancelled()
+        except BaseException:
+            if fut.done() and not fut.cancelled():
+                self.release()  # got the slot at the last moment: give it back
+            else:
+                fut.cancel()
+            raise
+
+    def release(self):
+        while self.waiting:
+            _, _, fut = heapq.heappop(self.waiting)
+            if not fut.done():
+                fut.set_result(True)
+                return
+        self.free += 1
 
 
 def _job_slots(kind="batch"):
     if kind not in _slots:
-        _slots[kind] = asyncio.Semaphore(MAX_CONCURRENT_SYNCS if kind == "sync" else MAX_CONCURRENT_JOBS)
+        _slots[kind] = (asyncio.Semaphore(MAX_CONCURRENT_SYNCS) if kind == "sync"
+                        else PrioritySlots(MAX_CONCURRENT_JOBS))
     return _slots[kind]
 
 
@@ -344,6 +394,42 @@ def _launch(job: Job):
     job.task = asyncio.create_task(_run_job(job))
 
 
+# ---------------------------------------------------------------------------
+# Queue: links sent while a batch is running wait their turn (saved in MongoDB)
+# ---------------------------------------------------------------------------
+async def queue_limit(user_id):
+    return QUEUE_PREMIUM if is_admin(user_id) or await db.is_premium(user_id) else QUEUE_FREE
+
+
+async def enqueue(link_msg: types.Message, link: PostLink):
+    """Put a link in line behind the user's running batch.
+    Returns its position (1 = next), or None when the queue is full."""
+    user = link_msg.from_user
+    if await db.queue_count(user.id) >= await queue_limit(user.id):
+        return None
+    await db.queue_add({
+        "user_id": user.id, "chat_id": link_msg.chat.id, "reply_to": link_msg.id,
+        "link_text": (link_msg.text or "")[:500], "user_name": user.first_name or str(user.id),
+        "link": {"kind": link.kind, "chat": link.chat, "start": link.start, "end": link.end,
+                 "comment_of": link.comment_of},
+    })
+    return await db.queue_count(user.id)
+
+
+async def start_next(bot: Client, user_id):
+    """Start the user's next queued link if nothing is running."""
+    if active_job(user_id):
+        return None
+    doc = await db.queue_pop(user_id)
+    if not doc:
+        return None
+    job = Job(bot, user_id=user_id, chat_id=doc["chat_id"], link=PostLink(**doc["link"]),
+              reply_to=doc.get("reply_to"), link_text=doc.get("link_text", ""),
+              user_name=doc.get("user_name", ""))
+    _launch(job)
+    return job
+
+
 async def resume_saved_jobs(bot: Client):
     """Continue the batches that were running when the bot stopped."""
     try:
@@ -384,6 +470,12 @@ async def resume_saved_jobs(bot: Client):
             print(f"[RESUME] {doc.get('_id')}: {e!r}")
     if resumed:
         print(f"[RESUME] Continuing {resumed} batch(es) after restart")
+    # Queued links of users whose batch had already finished
+    try:
+        for user_id in await db.queue_users():
+            await start_next(bot, user_id)
+    except Exception as e:
+        print(f"[QUEUE] Could not start queued links: {e!r}")
 
 
 def cleanup_download_root():
@@ -410,10 +502,29 @@ def cleanup_download_root():
 # ---------------------------------------------------------------------------
 # Batch runner
 # ---------------------------------------------------------------------------
+@contextlib.asynccontextmanager
+async def _slot(job: Job):
+    """A transfer slot: syncs share their own pool; batches wait in line with
+    Premium users first."""
+    if job.quiet:
+        async with _job_slots("sync"):
+            yield
+        return
+    slots = _job_slots("batch")
+    await slots.acquire(0 if job.premium else 1, job)
+    try:
+        yield
+    finally:
+        slots.release()
+
+
 async def _run_job(job: Job):
     bot, link = job.bot, job.link
     interrupted = False
     try:
+        job.premium = is_admin(job.user_id) or await db.is_premium(job.user_id)
+        if not job.quiet and not job.premium:
+            job.stage = "⏳ Waiting for a free slot… (💎 Premium goes first)"
         if not job.quiet:
             if job.old_status_id:
                 try:
@@ -431,7 +542,7 @@ async def _run_job(job: Job):
             await job.react("👀")
         await job.save_state()
 
-        async with _job_slots("sync" if job.quiet else "batch"):
+        async with _slot(job):
             if job.cancelled:
                 raise Cancelled()
             job.stage = "📥 Starting…"
@@ -440,7 +551,6 @@ async def _run_job(job: Job):
 
             if job.copy_to is None:
                 job.copy_to = await db.get_destinations(job.user_id)
-            job.premium = is_admin(job.user_id) or await db.is_premium(job.user_id)
             limit = None
             if job.count_limit and not is_admin(job.user_id):
                 limit = await db.get_daily_limit(job.user_id)
@@ -526,6 +636,10 @@ async def _finish(job: Job):
         await _send_summary(job, job.abort_text)
     except Exception as e:
         print(f"[JOB {job.id}] summary failed: {e!r}")
+    try:
+        await start_next(job.bot, job.user_id)
+    except Exception as e:
+        print(f"[QUEUE] {job.user_id}: {e!r}")
 
 
 async def _send_summary(job: Job, abort_text=None):
@@ -545,7 +659,12 @@ async def _send_summary(job: Job, abort_text=None):
         if job.ok:
             await job.react("👍")
         elif job.skipped:
-            await bot.send_message(job.chat_id, "⏭ **Nothing to download in this post** (it's empty, deleted or a service message).", **reply)
+            await bot.send_message(job.chat_id, (
+                "⏭ **This story isn't available.**\n<blockquote>It expired, was deleted, or is hidden "
+                "from your account. Only stories your account can open can be saved.</blockquote>"
+                if link.kind == "story" else
+                "⏭ **Nothing to download in this post.**\n<blockquote>It's empty, deleted or a service message.</blockquote>"),
+                **reply)
         elif job.big_blocked:
             await bot.send_message(
                 job.chat_id,
@@ -574,21 +693,20 @@ async def _send_summary(job: Job, abort_text=None):
     else:
         title = "⚠️ **Batch finished with errors**"
 
-    stats = [
-        f"📦 Requested: <b>{link.count}</b>",
-        f"✅ Delivered: <b>{job.ok}</b>",
-    ]
+    rows = [("Requested", str(link.count)), ("Delivered", str(job.ok))]
     if job.failed:
-        stats.append(f"❌ Failed: <b>{job.failed}</b>")
+        rows.append(("Failed", str(job.failed)))
     if job.skipped:
-        stats.append(f"⏭ Skipped (empty/unsupported): <b>{job.skipped}</b>")
+        rows.append(("Skipped", str(job.skipped)))
     if not_done > 0:
-        stats.append(f"⏸ Not processed: <b>{not_done}</b>")
-    stats.append(f"🔢 Range: <code>{link.start}</code> → <code>{link.end}</code>")
-    stats.append(f"⏱ Time: {fmt_time(time.time() - job.started)}")
+        rows.append(("Not done", str(not_done)))
+    rows.append(("Range", f"{link.start}-{link.end}"))
+    rows.append(("Time", fmt_time(time.time() - job.started)))
     if job.resumes:
-        stats.append(f"♻️ Continued after {job.resumes} restart(s)")
-    text = title + "\n<blockquote>" + "\n".join(stats) + "</blockquote>"
+        rows.append(("Restarts", str(job.resumes)))
+    text = title + "\n" + table(("", ""), rows, align="lr")
+    if job.skipped:
+        text += "\n⏭ Skipped = empty, deleted or unsupported posts (not counted)."
 
     if job.errors and ERROR_MESSAGE:
         shown = job.errors[:25]
@@ -600,17 +718,31 @@ async def _send_summary(job: Job, abort_text=None):
     if job.big_blocked and not job.limit_hit:
         text += f"\n💎 {job.big_blocked} file(s) are over 2 GB. Files up to 4 GB are a Premium feature → /premium"
     if job.limit_hit:
-        text += "\n💎 Get unlimited downloads with /premium."
+        text += "\n⏰ Resets at midnight. Tap below for more downloads now."
     elif job.failed and not job.cancelled:
         first_failed = job.errors[0][0] if job.errors else link.start
         text += f"\n💡 Resend the link to retry, e.g. start from <code>{first_failed}</code>."
+
+    try:
+        waiting = await db.queue_count(job.user_id)
+    except Exception:
+        waiting = 0
+    if waiting:
+        text += f"\n📋 Next link in your queue starts now · {waiting} waiting (/queue)"
 
     if job.ok and job.failed == 0 and not job.cancelled and not job.limit_hit:
         await job.react("🎉")
         await celebrate(bot, job.chat_id, text, effect="🎉", **reply)
     else:
         await job.react("👍" if job.ok else "😢")
-        await bot.send_message(job.chat_id, text, **reply)
+        markup = None
+        if job.limit_hit:
+            try:
+                from IdFinderPro.start import limit_buttons
+                markup = await limit_buttons(job.user_id)
+            except Exception:
+                pass
+        await bot.send_message(job.chat_id, text, reply_markup=markup, **reply)
 
 
 # ---------------------------------------------------------------------------
@@ -714,7 +846,41 @@ def _media_of(msg):
 _FILE_KINDS = ("document", "video", "audio", "photo", "voice", "animation", "sticker", "video_note")
 
 
+async def _fetch_story(job: Job, story_id):
+    """Stories can only be read by a user account (bots can't)."""
+    acc = await job.user_client()
+    for attempt in range(2):
+        try:
+            return acc, await acc.get_stories(job.link.chat, story_id)
+        except (PeerIdInvalid, ChannelInvalid, KeyError, ValueError):
+            if attempt == 0 and await job.load_dialogs():
+                continue
+            raise JobAbort(f"🔒 **I can't open @{esc(job.link.chat)}'s stories with your account.**")
+        except (UsernameNotOccupied, UsernameInvalid):
+            raise JobAbort(f"❌ **@{esc(job.link.chat)} doesn't exist.** Check the link and try again.")
+
+
+async def _process_story(job: Job, story_id) -> FileResult:
+    acc, story = await _fetch_story(job, story_id)
+    media = (getattr(story, "video", None) or getattr(story, "photo", None)) if story else None
+    if media is None:
+        return FileResult(SKIPPED, "story expired, deleted or hidden from you")
+    kind = "video" if getattr(story, "video", None) else "photo"
+    if not job.premium and (getattr(media, "file_size", 0) or 0) > FREE_MAX_FILE_SIZE:
+        return _premium_size_result(job, story)
+    settings = await db.get_user_settings(job.user_id) or {}
+    path = await _download(job, acc, story, kind, media)
+    try:
+        sent = await _upload(job, acc, story, kind, media, path, settings)
+    finally:
+        _remove(path)
+    await _after_send(job, sent, kind, settings, story)
+    return FileResult(OK)
+
+
 async def _process_message(job: Job, msg_id) -> FileResult:
+    if job.link.kind == "story":
+        return await _process_story(job, msg_id)
     src, msg = await _fetch(job, msg_id)
     if _is_empty(msg) or msg.service:
         return FileResult(SKIPPED, "empty")
@@ -981,7 +1147,11 @@ async def _download(job: Job, src: Client, msg, kind, media, label="📥 <b>Down
         except pyrogram.StopTransmission:
             raise Cancelled()
         except FileReferenceExpired:
-            msg = await src.get_messages(msg.chat.id, msg.id)
+            if isinstance(msg, types.Story):
+                msg = await src.get_stories(job.link.chat, msg.id)
+                media = getattr(msg, kind, None) or media
+            else:
+                msg = await src.get_messages(msg.chat.id, msg.id)
             last_error = "file reference expired"
             continue
         except FloodWait as e:

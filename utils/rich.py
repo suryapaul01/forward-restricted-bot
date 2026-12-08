@@ -7,6 +7,8 @@ Every bot message goes through Bot.send_message / Bot.edit_message_text
 everywhere without touching each message.
 """
 import html
+import json
+import os
 import re
 import time
 
@@ -44,6 +46,24 @@ def fmt_time(seconds) -> str:
     return f"{s}s"
 
 
+def table(headers, rows, align=None) -> str:
+    """A monospace table (Telegram has no real tables). Keep cells short and
+    emoji-free so the columns line up on phones (~32 characters wide)."""
+    cells = [[str(c) for c in headers]] + [[str(c) for c in row] for row in rows]
+    count = len(headers)
+    align = (align or "l" * count).ljust(count, "l")
+    widths = [max(len(row[i]) for row in cells) for i in range(count)]
+
+    def line(row):
+        return " ".join(row[i].rjust(widths[i]) if align[i] == "r" else row[i].ljust(widths[i])
+                        for i in range(count)).rstrip()
+
+    body = [line(r) for r in cells[1:]]
+    if any(headers):
+        body = [line(cells[0]), " ".join("─" * w for w in widths)] + body
+    return "<pre>" + esc("\n".join(body)) + "</pre>"
+
+
 def progress_bar(fraction, length=14) -> str:
     fraction = min(max(fraction or 0, 0), 1)
     filled = int(round(length * fraction))
@@ -70,10 +90,42 @@ def normalize_emoji(ch: str) -> str:
     return ch.replace("️", "")
 
 
+# Built-in premium emoji: assets/premium_emojis.json holds {name: custom_emoji_id};
+# this table says which normal emoji each name replaces. /setemoji overrides.
+EMOJI_FILE = os.environ.get("PREMIUM_EMOJI_FILE", os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "premium_emojis.json"))
+EMOJI_NAMES = {
+    "🏠": "home", "🔙": "back", "⬅️": "back", "🔄": "refresh", "♻️": "refresh",
+    "🛒": "cart", "🛍": "shop", "📦": "package", "🏷": "tag", "📖": "book", "📚": "book",
+    "🚨": "alert", "🔔": "alert", "⚡": "lightning", "💳": "card", "💵": "dollar", "💲": "dollar",
+    "👛": "wallet", "💰": "deposit", "🤑": "money_face", "💸": "paid",
+    "❌": "cancel", "➕": "plus", "🆕": "new", "📋": "list", "📝": "write", "✍️": "write",
+    "⏭": "skip", "🔍": "search", "🔘": "button", "📁": "folder", "🗂": "folder",
+    "📥": "import", "📊": "stats", "📈": "stats", "🎟": "ticket", "📢": "broadcast",
+    "👥": "users", "⚙️": "settings", "🗑": "delete", "✏️": "edit", "🆔": "id", "🧾": "orders",
+    "⏳": "pending", "🚫": "cancelled", "✅": "check", "⚠️": "warning", "🔥": "fire",
+    "⏰": "clock", "🕛": "clock", "⏱": "clock", "➖": "minus", "💬": "support", "🆘": "support",
+    "ℹ️": "about", "📣": "channel", "🎁": "sale",
+}
+
+
+def default_emoji_map() -> dict:
+    """{normal emoji: custom emoji id} from assets/premium_emojis.json."""
+    try:
+        with open(EMOJI_FILE, encoding="utf-8") as f:
+            ids = {k: str(v) for k, v in json.load(f).items() if not k.startswith("_") and v}
+    except (OSError, ValueError) as e:
+        print(f"[EMOJI] No built-in premium emoji ({e.__class__.__name__})")
+        return {}
+    return {emoji: ids[name] for emoji, name in EMOJI_NAMES.items() if ids.get(name, "").isdigit()}
+
+
 def set_emoji_map(mapping: dict):
-    """Replace the active premium emoji map ({emoji: custom_emoji_id})."""
+    """Activate the premium emoji map: built-in ones plus the admin's /setemoji
+    choices ({emoji: custom_emoji_id}), which win."""
     global _emoji_map, _emoji_re
-    _emoji_map = {normalize_emoji(k): str(v) for k, v in (mapping or {}).items() if k and v}
+    merged = {**default_emoji_map(), **(mapping or {})}
+    _emoji_map = {normalize_emoji(k): str(v) for k, v in merged.items() if k and v}
     if _emoji_map:
         keys = sorted(_emoji_map, key=len, reverse=True)
         _emoji_re = re.compile("|".join(re.escape(k) + "️?" for k in keys))

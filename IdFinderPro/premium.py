@@ -26,60 +26,9 @@ async def generate_redeem_code(client: Client, message: Message):
 # Premium membership menu
 @Client.on_message(filters.private & filters.command(["premium"]))
 async def premium_menu(client: Client, message: Message):
-    is_premium_user = await db.is_premium(message.from_user.id)
-    downloads_today = await db.get_download_count(message.from_user.id)
-    daily_limit = await db.get_daily_limit(message.from_user.id)
-    
-    if is_premium_user:
-        user = await db.col.find_one({'id': message.from_user.id})
-        expiry = user.get('premium_expiry')
-        
-        if expiry:
-            from datetime import datetime
-            expiry_date = datetime.fromtimestamp(expiry).strftime('%Y-%m-%d %H:%M')
-            expiry_text = f"**Expires:** {expiry_date}"
-        else:
-            expiry_text = "**Lifetime Premium**"
-        
-        text = f"""**💎 Premium Status**
-
-✅ **You have Premium!**
-
-{expiry_text}
-**Usage Today:** {downloads_today} downloads (Unlimited)
-
-**Benefits:**
-✅ Unlimited downloads/day
-✅ Priority support
-✅ Faster processing
-
-Want to extend your premium membership?"""
-        
-        buttons = [
-            [InlineKeyboardButton("⏰ Extend Premium", callback_data="premium_select_plan")],
-            [InlineKeyboardButton("🏠 Main Menu", callback_data="start")]
-        ]
-    else:
-        # Free user - show benefits and upgrade option
-        text = f"""**💎 Premium Membership**
-
-**Current Plan:** 🆓 Free
-**Usage:** {downloads_today}/{daily_limit} today
-
-**Premium Benefits:**
-✅ **Unlimited downloads** (no daily limit)
-✅ **Priority support**
-✅ **Faster processing**
-✅ **No ads**
-
-Upgrade to premium and unlock all features!"""
-        
-        buttons = [
-            [InlineKeyboardButton("⬆️ Upgrade to Premium", callback_data="premium_select_plan")],
-            [InlineKeyboardButton("🏠 Main Menu", callback_data="start")]
-        ]
-    
-    await message.reply(text, reply_markup=InlineKeyboardMarkup(buttons))
+    from IdFinderPro.start import premium_screen
+    text, buttons = await premium_screen(message.from_user.id)
+    await message.reply(text, reply_markup=buttons)
 
 # Redeem code
 @Client.on_message(filters.private & filters.command(["redeem"]))
@@ -102,21 +51,16 @@ async def redeem_code(client: Client, message: Message):
     status_msg = "extended" if was_premium else "activated"
 
     from datetime import datetime
-    expiry_date = datetime.fromtimestamp(expiry_time).strftime('%Y-%m-%d %H:%M:%S')
+    expiry_date = datetime.fromtimestamp(expiry_time).strftime('%d %b %Y, %H:%M')
     
-    await message.reply(f"""
-✅ **Premium {status_msg.capitalize()}!**
-
-**Added Duration:** {days} day(s)
-**New Expiry:** {expiry_date}
-
-**Benefits:**
-• Unlimited downloads per day
-• Priority support
-• Faster downloads
-
-Thank you for upgrading! 🎉
-""")
+    from utils.rich import celebrate
+    await celebrate(
+        client, message.chat.id,
+        f"🎉 **Premium {status_msg}!**\n"
+        f"<blockquote>➕ Added: <b>{days} day{'s' if days != 1 else ''}</b>\n"
+        f"⏳ Ends: <b>{expiry_date}</b></blockquote>\n"
+        "💎 Unlimited downloads, 4 GB files, auto-sync and more are on. Enjoy!",
+        effect="🎉")
 
 # View all premium members (Admin only)
 @Client.on_message(filters.private & filters.command(["premiumlist"]) & filters.user(ADMINS))
@@ -165,7 +109,7 @@ async def list_premium_users(client: Client, message: Message):
 #     await db.set_premium(message.from_user.id, True, expiry_time)
 #     
 #     from datetime import datetime
-#     expiry_date = datetime.fromtimestamp(expiry_time).strftime('%Y-%m-%d %H:%M:%S')
+#     expiry_date = datetime.fromtimestamp(expiry_time).strftime('%d %b %Y, %H:%M')
 #     
 #     await message.reply(f"""
 # ✅ **Payment Successful!**

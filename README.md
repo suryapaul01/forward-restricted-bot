@@ -748,3 +748,34 @@ Reply `/broadcast` to any message. The panel shows a preview and lets you add UR
 | `MAX_CONCURRENT_SYNCS` | `2` | Sync passes running at the same time |
 | `EXPIRY_REMINDERS` | `true` | Premium expiry reminders |
 | `TZ_OFFSET_MINUTES` | `330` | Your time zone for broadcast scheduling and backup file names (330 = India) |
+
+## Growth & security features
+
+### Stories
+Send a story link: `https://t.me/username/s/12`, or a range `.../s/10-15`. Stories are read with the user's logged-in account (bots can't open stories), so it needs `/login` and the account must be able to see the story. Expired or hidden stories are skipped and don't use the daily limit.
+
+### Download queue with Premium priority
+Links sent while a download is running are no longer refused: they wait in line (saved in MongoDB, so they survive restarts) and start one after another by themselves. `/queue` shows them in a table and lets users remove one or clear all. Free users can queue `QUEUE_FREE` links, Premium users `QUEUE_PREMIUM`. When every download slot is busy, Premium batches get the next free slot before free ones.
+
+### Invite friends, earn Premium (`/refer`)
+Every user has an invite link (`t.me/YOURBOT?start=ref_ID`). Every `referral_target` new users who start the bot with it give the inviter `referral_days` days of Premium (set both in `/rewards`; `0` days turns rewards off). Only brand-new users count and nobody can be invited twice. Inviters get a message with a progress bar for every invite. "🏆 Top inviters" shows a leaderboard.
+
+### Gift Premium days (`/gift USER_ID DAYS`)
+Premium users can move some of their remaining days to someone who has started the bot, after a confirmation. Lifetime Premium can't be split. The admin can gift days for free.
+
+### Shortlink tokens for free users (`/token`)
+Optional ad income: a free user opens your shortlink, comes back through it, and gets `token_bonus` extra downloads for the rest of the day (once per day). Set it up in `/rewards`: the shortener's domain (any AdLinkFly-style site such as gplinks.com or shrinkme.io: `https://DOMAIN/api?api=KEY&url=URL`), your API key (the bot deletes your message with the key), then turn the token ON. "🧪 Test shortener" checks your settings. The "Daily limit reached" message shows the token, invite and Premium buttons.
+
+### Encrypted login sessions
+Users' sessions are stored encrypted (AES-256-GCM), so a leaked database alone doesn't give access to anyone's Telegram account. Sessions saved before this update are encrypted automatically on startup. The key comes from `SESSION_SECRET`, or from `API_HASH` + the bot's id when it isn't set. **Changing it logs everyone out** (they just `/login` again). Needs the `cryptography` package (in `requirements.txt`).
+
+### New look
+Home, status, Premium, plans, settings, queue, admin panel, statistics and batch summaries were redesigned with quotes and monospace tables. The premium emoji in `assets/premium_emojis.json` are used everywhere by default (`/setemoji` still overrides any of them).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `QUEUE_FREE` / `QUEUE_PREMIUM` | `3` / `10` | Links that can wait in a user's queue |
+| `SESSION_SECRET` | (API_HASH + bot id) | Key for encrypting login sessions. Set it once and never change it |
+| `PREMIUM_EMOJI_FILE` | `assets/premium_emojis.json` | Built-in premium emoji ids |
+
+New commands: `/queue`, `/refer`, `/gift`, `/token` (users), `/rewards` (admin).

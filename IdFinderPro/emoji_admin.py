@@ -74,6 +74,7 @@ async def list_emojis(client: Client, message: Message):
     await message.reply(
         f"✨ **Premium emoji ({len(mapping)})**\n\n{preview}\n"
         f"<blockquote expandable>{lines}</blockquote>\n"
+        "Built-in set: <code>assets/premium_emojis.json</code> · your /setemoji choices win.\n"
         "Remove one: <code>/delemoji ✅</code> · Remove all: <code>/delemoji all</code>"
     )
 
@@ -95,4 +96,5 @@ async def delete_emoji(client: Client, message: Message):
         removed = " ".join(removed) or "nothing"
     await db.set_custom_emoji_map(mapping)
     set_emoji_map(mapping)
-    await message.reply(f"🗑 Removed: {esc(removed)}")
+    await message.reply(f"🗑 Removed: {esc(removed)}\n\n> Built-in emoji from <code>assets/premium_emojis.json</code> stay on. "
+                        "Edit that file to change them.")

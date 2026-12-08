@@ -10,7 +10,7 @@ _USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,}$")
 
 @dataclass
 class PostLink:
-    kind: str                 # "private" (t.me/c/...), "bot" (t.me/b/...), "public"
+    kind: str                 # "private" (t.me/c/...), "bot" (t.me/b/...), "story" (t.me/user/s/...), "public"
     chat: Union[int, str]     # -100... id for private, username otherwise
     start: int
     end: int
@@ -68,6 +68,10 @@ def parse_post_link(text: str) -> Optional[PostLink]:
             start, end = end, start
 
     first = parts[0].lower()
+    if len(parts) >= 3 and parts[1].lower() == "s":  # t.me/username/s/123 (story)
+        if not _USERNAME_RE.match(parts[0]):
+            raise LinkError("Story links look like `https://t.me/username/s/123`.")
+        return PostLink("story", parts[0], start, end)
     if first == "c":
         if len(parts) < 3 or not parts[1].isdigit():
             raise LinkError("Private links look like `https://t.me/c/1234567890/123`.")

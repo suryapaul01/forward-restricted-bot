@@ -17,7 +17,7 @@ from config import (
 from database.db import db
 from IdFinderPro.strings import HELP_TXT, DOWNLOAD_HELP, PREMIUM_HELP, COMMANDS_HELP
 from utils.links import parse_post_link, find_invite_link, LinkError
-from utils.rich import esc, celebrate, fmt_time
+from utils.rich import esc, celebrate, fmt_time, table
 from utils import downloader
 
 PLAN_DAYS = {"1day": 1, "7day": 7, "30day": 30}
@@ -149,72 +149,144 @@ async def _plan_info(user_id):
     return is_premium_user, used, limit_text, logged_in
 
 
+def _premium_left(user):
+    expiry = (user or {}).get('premium_expiry')
+    if not expiry:
+        return "lifetime"
+    left = expiry - datetime.now().timestamp()
+    return f"{int(left // 86400)}d {int(left % 86400 // 3600)}h left" if left > 86400 else f"{fmt_time(left)} left"
+
+
 async def start_screen(user):
     is_premium_user, used, limit_text, logged_in = await _plan_info(user.id)
+    record = await db.get_user(user.id) or {}
+    if is_premium_user:
+        plan = f"💎 <b>Premium</b> · {_premium_left(record)}"
+    else:
+        plan = "🆓 <b>Free</b> · upgrade anytime with /premium"
     text = (
-        f"👋 **Welcome, {esc(user.first_name or 'there')}!**\n\n"
-        "📥 I download content from Telegram channels, groups and bots — "
-        "even where saving and forwarding is restricted.\n\n"
+        f"👋 **Hey {esc(user.first_name or 'there')}, welcome!**\n"
+        "<blockquote>⚡ I save posts, files and stories from any Telegram channel, group or bot, "
+        "even when forwarding and saving are restricted.</blockquote>\n"
+        "🆔 **Your account**\n"
         "<blockquote>"
-        f"{'✅' if logged_in else '❌'} <b>Login:</b> {'Connected' if logged_in else 'Not logged in — /login'}\n"
-        f"{'💎' if is_premium_user else '🆓'} <b>Plan:</b> {'Premium' if is_premium_user else 'Free'}\n"
-        f"📊 <b>Today:</b> {used}/{limit_text} downloads"
-        "</blockquote>\n"
-        "🚀 **Quick start**\n"
+        f"{plan}\n"
+        f"📥 Today: <b>{used}</b> / {limit_text} downloads\n"
+        + ("✅ Login: <b>connected</b>" if logged_in else "❌ Login: <b>not connected</b> · /login for private chats")
+        + "</blockquote>\n"
+        "🚀 **Send me a link**\n"
         "<blockquote expandable>"
-        f"1. Join @{FORCE_SUB_CHANNEL}\n"
-        "2. /login with your account\n"
-        "3. Send any post link (ranges like <code>/100-150</code> work too)\n"
-        "4. Files up to 2 GB (💎 Premium: up to 4 GB, sent in parts)"
+        "📝 Post: <code>t.me/channel/123</code>\n"
+        "📦 Batch: <code>t.me/channel/100-150</code>\n"
+        "🔒 Private: <code>t.me/c/1234567890/55</code>\n"
+        "📖 Story: <code>t.me/username/s/7</code>\n"
+        "💬 Comment: <code>t.me/channel/123?comment=4</code>\n"
+        "📋 Send more while one runs: they wait in /queue"
         "</blockquote>"
     )
-    buttons = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📖 Help", callback_data="help"),
-         InlineKeyboardButton("💎 Premium", callback_data="premium_info")],
-        [InlineKeyboardButton("📊 My Status", callback_data="my_status"),
-         InlineKeyboardButton("⚙️ Settings", callback_data="open_settings")],
-        [InlineKeyboardButton("👨‍💻 Developer", url=DEVELOPER_URL),
-         InlineKeyboardButton("📢 Channel", url=f"https://t.me/{FORCE_SUB_CHANNEL}")],
-    ])
-    return text, buttons
+    rows = [
+        [InlineKeyboardButton("💎 Premium", callback_data="premium_info"),
+         InlineKeyboardButton("📊 My status", callback_data="my_status")],
+        [InlineKeyboardButton("⚙️ Settings", callback_data="open_settings"),
+         InlineKeyboardButton("📖 Help", callback_data="help")],
+        [InlineKeyboardButton("🎁 Invite & earn", callback_data="rw_refer")],
+    ]
+    if not is_premium_user:
+        from IdFinderPro.rewards import token_available
+        if await token_available():
+            rows[-1].append(InlineKeyboardButton("🎟 Free downloads", callback_data="rw_token"))
+    rows.append([InlineKeyboardButton("📢 Channel", url=f"https://t.me/{FORCE_SUB_CHANNEL}"),
+                 InlineKeyboardButton("👨‍💻 Developer", url=DEVELOPER_URL)])
+    return text, InlineKeyboardMarkup(rows)
 
 
 async def status_screen(user_id):
     is_premium_user, used, limit_text, logged_in = await _plan_info(user_id)
-    expiry_line = ""
-    if is_premium_user:
-        user = await db.col.find_one({'id': user_id}) or {}
-        expiry = user.get('premium_expiry')
-        expiry_line = (f"\n⏳ <b>Expires:</b> {datetime.fromtimestamp(expiry):%d %b %Y, %H:%M}"
-                       if expiry else "\n♾ <b>Lifetime Premium</b>")
+    record = await db.get_user(user_id) or {}
     reset_in = (datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
                 + timedelta(days=1) - datetime.now()).total_seconds()
+    referrals = int(record.get('referrals') or 0)
+    queued = await db.queue_count(user_id)
+    rows = [("Plan", "Premium" if is_premium_user else "Free")]
+    if is_premium_user:
+        expiry = record.get('premium_expiry')
+        rows.append(("Ends", f"{datetime.fromtimestamp(expiry):%d %b %Y}" if expiry else "Never"))
+    rows += [
+        ("Today", f"{used} / {limit_text}"),
+        ("Resets in", fmt_time(reset_in)),
+        ("Login", "Connected" if logged_in else "No"),
+        ("Queue", str(queued)),
+        ("Invites", str(referrals)),
+    ]
     job = downloader.active_job(user_id)
-    job_line = (f"\n🔄 <b>Running:</b> post {max(job.index, 1)}/{job.link.count} "
-                f"({job.ok} done)" if job else "\n💤 <b>No download running</b>")
-    text = (
-        "📊 **Your Status**\n"
-        "<blockquote>"
-        f"{'💎' if is_premium_user else '🆓'} <b>Plan:</b> {'Premium' if is_premium_user else 'Free'}{expiry_line}\n"
-        f"📥 <b>Today:</b> {used}/{limit_text} downloads\n"
-        f"🕛 <b>Resets in:</b> {fmt_time(reset_in)}\n"
-        f"{'✅' if logged_in else '❌'} <b>Login:</b> {'Connected' if logged_in else 'Not logged in'}"
-        f"{job_line}"
-        "</blockquote>"
-    )
-    buttons = InlineKeyboardMarkup([
+    running = (f"🔄 <b>Running:</b> post {max(job.index, 1)}/{job.link.count} · ✅ {job.ok} done"
+               if job else "💤 <b>No download running</b>")
+    text = ("📊 **Your status**\n"
+            + table(("", ""), rows)
+            + f"\n<blockquote>{running}</blockquote>")
+    buttons = [
         [InlineKeyboardButton("💎 Premium", callback_data="premium_info"),
-         InlineKeyboardButton("🏠 Home", callback_data="start")]
+         InlineKeyboardButton("📋 Queue", callback_data="queue_view")],
+        [InlineKeyboardButton("🔄 Refresh", callback_data="my_status"),
+         InlineKeyboardButton("🏠 Home", callback_data="start")],
+    ]
+    return text, InlineKeyboardMarkup(buttons)
+
+
+async def premium_screen(user_id):
+    """Premium page: free vs Premium table, your plan, upgrade buttons."""
+    is_premium_user, used, limit_text, _ = await _plan_info(user_id)
+    free_limit = await db.get_global_setting('free_daily_limit', 10)
+    compare = table(("", "Free", "Premium"), [
+        ("Downloads/day", str(free_limit), "Unlimited"),
+        ("Batch size", str(free_limit), "20,000"),
+        ("File size", "2 GB", "4 GB"),
+        ("Queue", str(downloader.QUEUE_FREE), str(downloader.QUEUE_PREMIUM)),
+        ("Slot priority", "-", "First"),
+        ("Destinations", "1", "5"),
+        ("Auto-sync", "-", "Yes"),
+        ("Gift days", "-", "Yes"),
+    ], align="lrr")
+    if is_premium_user:
+        record = await db.get_user(user_id) or {}
+        expiry = record.get('premium_expiry')
+        ends = f"{datetime.fromtimestamp(expiry):%d %b %Y, %H:%M}" if expiry else "never (lifetime)"
+        text = ("💎 **You have Premium!**\n"
+                f"<blockquote>⏳ Ends: <b>{ends}</b>\n📥 Today: {used} downloads (unlimited)\n"
+                "🎁 Share days with a friend: <code>/gift USER_ID DAYS</code></blockquote>\n"
+                + compare + "\nExtending adds days on top, nothing is lost.")
+        label = "⏰ Extend Premium"
+    else:
+        text = ("💎 **Go Premium**\n"
+                f"<blockquote>🆓 You're on Free · 📥 today {used}/{limit_text}</blockquote>\n"
+                + compare +
+                "\n⭐ Pay with Telegram Stars, UPI or crypto. Stars and crypto activate instantly.")
+        label = "⬆️ Upgrade to Premium"
+    return text, InlineKeyboardMarkup([
+        [InlineKeyboardButton(label, callback_data="premium_select_plan")],
+        [InlineKeyboardButton("🎁 Earn it free: invite friends", callback_data="rw_refer")],
+        [InlineKeyboardButton("🏠 Home", callback_data="start")],
     ])
-    return text, buttons
 
 
 HELP_BUTTONS = InlineKeyboardMarkup([
-    [InlineKeyboardButton("📥 Download Guide", callback_data="download_help"),
-     InlineKeyboardButton("💎 Premium Info", callback_data="premium_help")],
-    [InlineKeyboardButton("⚙️ Commands", callback_data="commands_help"),
+    [InlineKeyboardButton("📥 Download guide", callback_data="download_help"),
+     InlineKeyboardButton("💎 Premium", callback_data="premium_help")],
+    [InlineKeyboardButton("📋 All commands", callback_data="commands_help"),
      InlineKeyboardButton("🏠 Home", callback_data="start")],
 ])
+
+
+async def limit_buttons(user_id):
+    """Ways to get more downloads: token (if on), invites, Premium."""
+    from IdFinderPro.rewards import token_available
+    rows = []
+    if not await db.get_bonus_today(user_id) and await token_available():
+        bonus = await db.get_global_setting('token_bonus', 10)
+        rows.append([InlineKeyboardButton(f"🎟 +{bonus} free downloads", callback_data="rw_token")])
+    rows.append([InlineKeyboardButton("🎁 Invite friends → Premium", callback_data="rw_refer")])
+    rows.append([InlineKeyboardButton("💎 Unlimited with Premium", callback_data="premium_select_plan")])
+    return InlineKeyboardMarkup(rows)
 
 
 async def _ensure_user(user):
@@ -229,7 +301,17 @@ async def _ensure_user(user):
 # ---------------------------------------------------------------------------
 @Client.on_message(filters.command(["start"]) & filters.private)
 async def send_start(client: Client, message: Message):
+    from IdFinderPro import rewards
     is_new = await _ensure_user(message.from_user)
+    payload = message.command[1] if len(message.command) > 1 else ""
+    if is_new and payload.startswith("ref_"):
+        try:
+            await rewards.on_new_user(client, message.from_user, payload)
+        except Exception as e:
+            print(f"[REFERRAL] {e!r}")
+    if payload.startswith("verify_"):
+        await rewards.verify_token(client, message, payload[len("verify_"):])
+        return
     text, buttons = await start_screen(message.from_user)
     if is_new:
         await celebrate(client, message.chat.id, text, effect="🎉", reply_markup=buttons)
@@ -278,10 +360,18 @@ async def send_batch_help(client: Client, message: Message):
 
 @Client.on_message(filters.command(["cancel"]) & filters.private)
 async def send_cancel(client: Client, message: Message):
-    if downloader.cancel_job(message.from_user.id):
-        await message.reply("⏹ **Cancelling…**\n\n> The current file stops within a few seconds. You'll get a summary when it's done.")
+    user_id = message.from_user.id
+    queued = await db.queue_count(user_id)
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton(f"🧹 Clear queue ({queued})", callback_data="queue_clear")]]) \
+        if queued else None
+    if downloader.cancel_job(user_id):
+        note = f"\n📋 {queued} queued link(s) continue after it." if queued else ""
+        await message.reply("⏹ **Cancelling…**\n<blockquote>The current file stops within a few seconds. "
+                            f"You'll get a summary when it's done.{note}</blockquote>", reply_markup=markup)
+    elif queued:
+        await message.reply(f"📋 **Nothing is running, but {queued} link(s) are queued.**", reply_markup=markup)
     else:
-        await message.reply("ℹ️ **No active download.**\n\n> Send me a Telegram post link to start.")
+        await message.reply("ℹ️ **No active download.**\n<blockquote>Send me a Telegram post link to start.</blockquote>")
 
 
 @Client.on_message(filters.command(["admin"]) & filters.private)
@@ -294,33 +384,38 @@ async def admin_panel(client: Client, message: Message):
 
 async def _admin_screen():
     total_users = await db.total_users_count()
-    premium_users = await db.get_all_premium_users()
+    premium_users = len(await db.get_all_premium_users())
     codes = await db.count_redeem_codes()
+    queued = await db.db.queue.count_documents({})
+    rows = [
+        ("Users", str(total_users)),
+        ("Premium", str(premium_users)),
+        ("Free", str(total_users - premium_users)),
+        ("Running now", str(len(downloader.JOBS))),
+        ("Queued links", str(queued)),
+        ("Unused codes", str(codes)),
+    ]
     text = (
-        "🛠 **Admin Panel**\n"
-        "<blockquote>"
-        f"👥 <b>Users:</b> {total_users}\n"
-        f"💎 <b>Premium:</b> {len(premium_users)}\n"
-        f"🎟 <b>Unused codes:</b> {codes}\n"
-        f"🔄 <b>Running downloads:</b> {len(downloader.JOBS)}"
-        "</blockquote>\n"
+        "🛠 **Admin panel**\n"
+        + table(("", ""), rows, align="lr") + "\n"
         "📋 **Commands**\n"
         "<blockquote expandable>"
-        "/generate — redeem codes\n/premiumlist — manage premium users\n"
-        "/globalconfig — prices & limits\n/forcesub — force-subscribe channels\n"
-        "/addupi — UPI details\n/broadcast — reply to a message to broadcast\n"
-        "/processes — active downloads\n/ping — health & uptime\n/restart — restart the bot\n"
-        "/ban /unban /banlist — user bans\n"
-        "/setemoji /emojis /delemoji — premium emoji\n"
-        "/cryptostatus /cryptopayments — crypto payments"
+        "💎 /generate · /premiumlist · /refund\n"
+        "⚙️ /globalconfig · /rewards · /forcesub · /addupi\n"
+        "📢 /broadcast · /broadcasts\n"
+        "🔄 /processes · /ping · /restart · /backup\n"
+        "🚫 /ban · /unban · /banlist\n"
+        "✨ /setemoji · /emojis · /delemoji\n"
+        "💰 /cryptostatus · /cryptopayments"
         "</blockquote>"
     )
     buttons = InlineKeyboardMarkup([
         [InlineKeyboardButton("📊 Statistics", callback_data="admin_stats"),
-         InlineKeyboardButton("⚙️ Global Config", callback_data="admin_globalconfig")],
-        [InlineKeyboardButton("📢 Force Sub", callback_data="admin_forcesub"),
-         InlineKeyboardButton("💳 UPI Settings", callback_data="admin_upi")],
-        [InlineKeyboardButton("🏠 Home", callback_data="start")],
+         InlineKeyboardButton("⚙️ Global config", callback_data="admin_globalconfig")],
+        [InlineKeyboardButton("🎁 Rewards", callback_data="rwa_menu"),
+         InlineKeyboardButton("📢 Force sub", callback_data="admin_forcesub")],
+        [InlineKeyboardButton("💳 UPI", callback_data="admin_upi"),
+         InlineKeyboardButton("🏠 Home", callback_data="start")],
     ])
     return text, buttons
 
@@ -397,8 +492,9 @@ async def callback_handler(client: Client, query: CallbackQuery):
         await _edit(query, text, buttons)
 
     elif data == "open_settings":
-        await query.answer("Send /settings to open your settings ⚙️", show_alert=True)
-        return
+        from IdFinderPro.settings import settings_view
+        text, buttons = await settings_view(user_id)
+        await _edit(query, text, buttons)
 
     elif data == "help":
         await _edit(query, HELP_TXT, HELP_BUTTONS)
@@ -415,40 +511,27 @@ async def callback_handler(client: Client, query: CallbackQuery):
                     InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Home", callback_data="start")]]))
 
     elif data == "premium_info":
-        is_premium_user, used, limit_text, _ = await _plan_info(user_id)
-        if is_premium_user:
-            user = await db.col.find_one({'id': user_id}) or {}
-            expiry = user.get('premium_expiry')
-            expiry_text = f"⏳ <b>Expires:</b> {datetime.fromtimestamp(expiry):%d %b %Y, %H:%M}" if expiry else "♾ <b>Lifetime Premium</b>"
-            text = ("💎 **Premium Status**\n\n✅ **You have Premium!**\n"
-                    f"<blockquote>{expiry_text}\n📥 <b>Today:</b> {used} downloads (unlimited)</blockquote>\n"
-                    "Want to extend your membership?")
-            label = "⏰ Extend Premium"
-        else:
-            text = ("💎 **Premium Membership**\n"
-                    f"<blockquote>🆓 <b>Current plan:</b> Free\n📥 <b>Today:</b> {used}/{limit_text}</blockquote>\n"
-                    "✨ **Premium benefits**\n"
-                    "<blockquote>✅ Unlimited downloads per day\n✅ Batches up to 20,000 posts\n"
-                    "✅ Files up to 4 GB (free: 2 GB)\n✅ Up to 5 upload channels / topics\n"
-                    "✅ 🔁 Auto-sync new posts\n✅ Priority support</blockquote>")
-            label = "⬆️ Upgrade to Premium"
-        await _edit(query, text, InlineKeyboardMarkup([
-            [InlineKeyboardButton(label, callback_data="premium_select_plan")],
-            [InlineKeyboardButton("🏠 Home", callback_data="start")],
-        ]))
+        text, buttons = await premium_screen(user_id)
+        await _edit(query, text, buttons)
 
     elif data == "premium_select_plan":
-        rows = []
+        from IdFinderPro.payments_stars import stars_price, subscription_button
+        rows, prices = [], []
         for plan, days in PLAN_DAYS.items():
             inr = await db.get_global_setting(f'pricing_{plan}', 10)
             usd = await db.get_global_setting(f'pricing_{plan}_usd', 0.15)
-            tag = " ⭐ Best value" if plan == "30day" else ""
-            rows.append([InlineKeyboardButton(f"📅 {_plan_name(plan)} — ₹{inr} / ${usd}{tag}",
+            stars = await stars_price(plan)
+            prices.append((_plan_name(plan), f"Rs {inr}", f"${usd}", f"{stars}"))
+            tag = " 🔥 Best value" if plan == "30day" else ""
+            rows.append([InlineKeyboardButton(f"📅 {_plan_name(plan)} · ₹{inr}{tag}",
                                               callback_data=f"premium_payment_{plan}")])
-        from IdFinderPro.payments_stars import subscription_button
+        prices.append(("Monthly auto", "-", "-", f"{await stars_price('sub')}"))
         rows.append([await subscription_button()])
         rows.append([InlineKeyboardButton("🔙 Back", callback_data="premium_info")])
-        await _edit(query, "💎 **Choose your plan**\n\n> Payments extend your current plan.", InlineKeyboardMarkup(rows))
+        await _edit(query, "💎 **Choose your plan**\n"
+                    + table(("Plan", "UPI", "USD", "Stars"), prices, align="lrrr")
+                    + "\n<blockquote>Payments extend your current plan, so they stack.</blockquote>",
+                    InlineKeyboardMarkup(rows))
 
     elif data.startswith("premium_payment_"):
         plan = data.rsplit("_", 1)[-1]
@@ -510,14 +593,17 @@ async def callback_handler(client: Client, query: CallbackQuery):
         back = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Admin Panel", callback_data="admin_panel")]])
         if data == "admin_globalconfig":
             s = await db.get_all_global_settings()
-            text = ("⚙️ **Global Configuration**\n<blockquote>"
-                    f"💰 1 Day: ₹{s.get('pricing_1day', 10)} / ${s.get('pricing_1day_usd', 0.15)}\n"
-                    f"💰 7 Days: ₹{s.get('pricing_7day', 40)} / ${s.get('pricing_7day_usd', 0.5)}\n"
-                    f"💰 30 Days: ₹{s.get('pricing_30day', 100)} / ${s.get('pricing_30day_usd', 1.2)}\n"
-                    f"👤 Admin: {esc(s.get('admin_telegram_handle', '@tataa_sumo'))}\n"
-                    f"🆓 Free limit: {s.get('free_daily_limit', 10)}/day\n"
-                    f"💎 Premium limit: {s.get('premium_daily_limit', 999999)}/day</blockquote>\n"
-                    "Use /globalconfig to change these.")
+            prices = table(("Plan", "UPI", "USD", "Stars"), [
+                (_plan_name(p), f"Rs {s.get(f'pricing_{p}', '-')}", f"${s.get(f'pricing_{p}_usd', '-')}",
+                 str(s.get(f'pricing_{p}_stars', '-'))) for p in PLAN_DAYS
+            ] + [("Monthly auto", "-", "-", str(s.get('pricing_sub_stars', '-')))], align="lrrr")
+            limits = table(("", ""), [
+                ("Free/day", str(s.get('free_daily_limit', 10))),
+                ("Premium/day", str(s.get('premium_daily_limit', 999999))),
+                ("Admin", str(s.get('admin_telegram_handle', '@tataa_sumo'))),
+            ])
+            text = ("⚙️ **Global configuration**\n💰 **Prices**\n" + prices
+                    + "\n📊 **Limits**\n" + limits + "\nUse /globalconfig to change these.")
         elif data == "admin_forcesub":
             channels = await db.get_force_sub_channels()
             text = f"📢 **Force Subscribe**\n<blockquote>Channels: {len(channels)}/4</blockquote>\nUse /forcesub to manage them."
@@ -530,10 +616,22 @@ async def callback_handler(client: Client, query: CallbackQuery):
         else:
             total = await db.total_users_count()
             premium = len(await db.get_all_premium_users())
-            text = ("📊 **Statistics**\n<blockquote>"
-                    f"👥 Users: {total}\n💎 Premium: {premium}\n🆓 Free: {total - premium}\n"
-                    f"🔄 Running downloads: {len(downloader.JOBS)}\n"
-                    f"📢 Force-sub channels: {len(await db.get_force_sub_channels())}/4</blockquote>")
+            logged_in = await db.col.count_documents({'session': {'$nin': [None, '']}})
+            referred = await db.col.count_documents({'referred_by': {'$ne': None}})
+            today = str(datetime.now().date())
+            active_today = await db.col.count_documents({'last_download_date': today, 'downloads_today': {'$gt': 0}})
+            pct = f"{premium * 100 / total:.1f}%" if total else "0%"
+            text = ("📊 **Statistics**\n" + table(("", ""), [
+                ("Users", str(total)),
+                ("Premium", f"{premium} ({pct})"),
+                ("Free", str(total - premium)),
+                ("Logged in", str(logged_in)),
+                ("Active today", str(active_today)),
+                ("Joined by invite", str(referred)),
+                ("Running now", str(len(downloader.JOBS))),
+                ("Queued links", str(await db.db.queue.count_documents({}))),
+                ("Force-sub", f"{len(await db.get_force_sub_channels())}/4"),
+            ], align="lr"))
         await _edit(query, text, back)
 
     else:
@@ -660,11 +758,6 @@ async def save(client: Client, message: Message):
             reply_markup=await force_sub_buttons(client),
         )
 
-    if downloader.active_job(user_id):
-        return await message.reply(
-            "⏳ **A download is already running.**\n\n> Wait for it to finish, or tap ⏹ Cancel / send /cancel."
-        )
-
     if not is_admin(user_id):
         premium = await db.is_premium(user_id)
         max_batch = 20000 if premium else int(await db.get_global_setting('free_daily_limit', 10))
@@ -679,8 +772,24 @@ async def save(client: Client, message: Message):
             limit = await db.get_daily_limit(user_id)
             if await db.get_download_count(user_id) >= limit:
                 return await message.reply(
-                    f"🚫 **Daily limit reached** ({limit}/{limit}).\n\n"
-                    "> Your limit resets at midnight. Get unlimited downloads with /premium."
-                )
+                    f"🚫 **Daily limit reached** ({limit}/{limit})\n"
+                    "<blockquote>⏰ Resets at midnight. Want more right now?</blockquote>",
+                    reply_markup=await limit_buttons(user_id))
+
+    if downloader.active_job(user_id) or await db.queue_count(user_id):
+        from IdFinderPro.queue import queued_text
+        position = await downloader.enqueue(message, link)
+        if position is None:
+            limit = await downloader.queue_limit(user_id)
+            more = (f"\n💎 Premium can queue up to {downloader.QUEUE_PREMIUM} links."
+                    if limit < downloader.QUEUE_PREMIUM else "")
+            return await message.reply(
+                f"📋 **Your queue is full** ({limit}/{limit}).\n"
+                f"<blockquote>Wait for a download to finish, or remove one in /queue.{more}</blockquote>")
+        if not downloader.active_job(user_id):
+            await downloader.start_next(client, user_id)  # nothing running: start the oldest now
+            return
+        return await message.reply(queued_text(position, link), reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("📋 View queue", callback_data="queue_view")]]))
 
     downloader.start_job(client, message, link)

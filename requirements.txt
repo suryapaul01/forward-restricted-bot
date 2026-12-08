@@ -8,3 +8,4 @@ werkzeug>=3.0.1
 itsdangerous>=2.1.2
 aiohttp>=3.9.0  # Required for async operations
 qrcode[pil]
+cryptography>=42.0.0  # Encrypts login sessions in the database
