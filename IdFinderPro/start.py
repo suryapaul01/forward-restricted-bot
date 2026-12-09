@@ -293,6 +293,7 @@ async def _ensure_user(user):
     if not await db.is_user_exist(user.id):
         await db.add_user(user.id, user.first_name)
         return True
+    await db.mark_reachable(user.id)  # back after blocking the bot: count them again
     return False
 
 

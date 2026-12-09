@@ -56,6 +56,8 @@ async def on_new_user(client, user, payload):
     if not payload or not payload.startswith("ref_") or not payload[4:].isdigit():
         return
     referrer = int(payload[4:])
+    if await db.was_removed(user.id):
+        return  # came back after blocking the bot: not a new invite
     count = await db.add_referral(user.id, referrer)
     if count is None:
         return

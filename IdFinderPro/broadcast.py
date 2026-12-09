@@ -303,6 +303,7 @@ def _progress_text(stats, total, started, title="📢 **Broadcasting…**"):
             f"👥 {done}/{total}\n✅ Sent: {stats['ok']}\n🚫 Blocked: {stats['blocked']}\n"
             f"👻 Deleted accounts: {stats['deleted']}\n❌ Failed: {stats['failed']}\n"
             f"⏭ Banned (skipped): {stats['banned']}\n"
+            f"🧹 Removed from the user list: {stats.get('removed', 0)}\n"
             f"⏱ {fmt_time(elapsed)} · ⏳ {fmt_time(eta)} left</blockquote>")
 
 
@@ -316,7 +317,7 @@ async def run_broadcast(client, bid):
             if not b:
                 return
             markup = _buttons_markup(b.get("buttons"))
-            stats = {k: 0 for k in ("done", "ok", "blocked", "deleted", "failed", "banned")}
+            stats = {k: 0 for k in ("done", "ok", "blocked", "deleted", "failed", "banned", "removed")}
             stats.update(b.get("stats") or {})
             banned = {u["user_id"] for u in await db.get_all_banned_users()}
             total = await db.total_users_count()
@@ -326,7 +327,15 @@ async def run_broadcast(client, bid):
             panel = await client.send_message(admin_chat, _progress_text(stats, total, started), reply_markup=stop_markup)
             last_edit = time.time()
 
-            cursor = db.col.find({}, {"id": 1}).sort("_id", 1).skip(stats["done"])
+            # Users the bot can't reach are skipped. Resume after the last user
+            # handled (removed users would shift a skip() count).
+            last_id = b.get("last_id")
+            query = {"unreachable": {"$ne": True}}
+            if last_id is not None:
+                query["_id"] = {"$gt": last_id}
+                cursor = db.col.find(query, {"id": 1}).sort("_id", 1)
+            else:
+                cursor = db.col.find(query, {"id": 1}).sort("_id", 1).skip(stats["done"])
             async for user in cursor:
                 if _active[bid]["stop"]:
                     break
@@ -336,11 +345,21 @@ async def run_broadcast(client, bid):
                 elif user_id in banned:
                     stats["banned"] += 1
                 else:
-                    stats[await _send_one(client, b, int(user_id), markup)] += 1
+                    result = await _send_one(client, b, int(user_id), markup)
+                    stats[result] += 1
+                    if result in ("blocked", "deleted"):
+                        # Blocked the bot or account gone: off the list, no more broadcasts
+                        try:
+                            await db.remove_unreachable_user(user_id)
+                            stats["removed"] += 1
+                        except Exception as e:
+                            print(f"[BROADCAST] Could not remove {user_id}: {e!r}")
                     await asyncio.sleep(SEND_DELAY)
                 stats["done"] += 1
+                last_id = user.get("_id")
                 if stats["done"] % SAVE_EVERY == 0:
-                    await db.update_broadcast(bid, {"stats": stats, "elapsed": time.time() - started})
+                    await db.update_broadcast(bid, {"stats": stats, "last_id": last_id,
+                                                    "elapsed": time.time() - started})
                 if time.time() - last_edit > PROGRESS_EVERY:
                     last_edit = time.time()
                     try:
@@ -350,7 +369,7 @@ async def run_broadcast(client, bid):
 
             stopped = _active[bid]["stop"]
             await db.update_broadcast(bid, {"status": "stopped" if stopped else "done", "stats": stats,
-                                            "finished": time.time()})
+                                            "last_id": last_id, "finished": time.time()})
             title = "⏹ **Broadcast stopped**" if stopped else "✅ **Broadcast complete!**"
             try:
                 await panel.edit_text(_progress_text(stats, max(stats["done"], 1) if stopped else total, started, title))

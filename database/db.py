@@ -51,14 +51,36 @@ class Database:
         return bool(user)
     
     async def total_users_count(self):
-        count = await self.col.count_documents({})
-        return count
+        # Users the bot can't reach (blocked it / deleted account) aren't counted
+        return await self.col.count_documents({'unreachable': {'$ne': True}})
 
     async def get_all_users(self):
         return self.col.find({})
 
     async def delete_user(self, user_id):
         await self.col.delete_many({'id': int(user_id)})
+
+    async def remove_unreachable_user(self, user_id):
+        """A broadcast couldn't reach this user (blocked the bot / deleted account).
+        Free users are removed from the list. Users with active Premium are kept,
+        so a paid plan isn't lost, but hidden from the count and broadcasts.
+        Returns 'removed' or 'hidden'."""
+        import time
+        uid = int(user_id)
+        await self.db.removed_users.update_one({'_id': uid}, {'$set': {'at': time.time()}}, upsert=True)
+        if await self.is_premium(uid):
+            await self.col.update_one({'id': uid}, {'$set': {'unreachable': True}})
+            return 'hidden'
+        await self.delete_user(uid)
+        return 'removed'
+
+    async def mark_reachable(self, user_id):
+        """The user is back (/start): count them and send broadcasts again."""
+        await self.col.update_one({'id': int(user_id), 'unreachable': True}, {'$unset': {'unreachable': ''}})
+
+    async def was_removed(self, user_id):
+        """True if a broadcast removed this user before (no second referral reward)."""
+        return bool(await self.db.removed_users.find_one({'_id': int(user_id)}))
 
     async def set_session(self, id, session):
         from utils.secure import encrypt
