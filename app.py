@@ -60,6 +60,81 @@ def health_check():
     return {'status': 'unhealthy', 'bot_heartbeat_age_s': int(age) if age else None}, 503
 
 
+# ---------------------------------------------------------------------------
+# UPI: Telegram buttons can only open https:// links, so the bot's
+# "Pay with UPI app" button points here and this page opens upi://pay.
+# The UPI ID and price come from the database, never from the URL.
+# ---------------------------------------------------------------------------
+UPI_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pay with UPI</title>
+<style>
+ body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f6fb;margin:0;
+      display:flex;min-height:100vh;align-items:center;justify-content:center;color:#1c2333}}
+ .card{{background:#fff;border-radius:18px;box-shadow:0 6px 24px rgba(0,0,0,.08);padding:28px 24px;
+       width:min(92vw,380px);text-align:center}}
+ h1{{font-size:20px;margin:0 0 4px}} .amt{{font-size:34px;font-weight:700;margin:14px 0 4px}}
+ .muted{{color:#6b7385;font-size:14px}} .id{{font-family:ui-monospace,monospace;background:#f0f2f7;
+       border-radius:10px;padding:10px;margin:14px 0;word-break:break-all}}
+ a.btn{{display:block;background:#0b8a4a;color:#fff;text-decoration:none;font-weight:600;
+       border-radius:12px;padding:14px;margin-top:10px;font-size:16px}}
+ button{{border:0;background:#e8ebf3;border-radius:10px;padding:10px 14px;font-size:14px;cursor:pointer}}
+ ol{{text-align:left;font-size:14px;color:#3a4255;padding-left:20px}}
+</style></head><body><div class="card">
+<h1>Premium · {plan}</h1>
+<div class="muted">Pay to {name}</div>
+<div class="amt">&#8377;{amount}</div>
+<div class="id" id="vpa">{vpa}</div>
+<button onclick="navigator.clipboard.writeText(document.getElementById('vpa').textContent);this.textContent='Copied'">Copy UPI ID</button>
+<a class="btn" href="{link}">Open UPI app</a>
+<ol><li>Pay exactly &#8377;{amount}</li><li>Go back to the bot and tap <b>I've paid</b></li>
+<li>Send the 12-digit UTR from your UPI app</li></ol>
+<div class="muted">If the app doesn't open, scan the QR in the bot or pay to the UPI ID above.</div>
+</div><script>setTimeout(function(){{location.href="{link_js}";}},400);</script></body></html>"""
+
+
+def _money(amount):
+    amount = float(amount)
+    return str(int(amount)) if amount.is_integer() else f"{amount:.2f}"
+
+
+async def _upi_details(plan):
+    db = await _get_db()
+    upi = await db.get_upi_details()
+    price = await db.get_global_setting(f"pricing_{plan}", {"1day": 10, "7day": 40, "30day": 100}[plan])
+    return upi, price
+
+
+@app.route('/upi')
+def upi_redirect():
+    import html
+    import json
+    import urllib.parse
+    plan = request.args.get('p', '')
+    user = request.args.get('u', '')
+    if plan not in PLAN_DAYS or not user.isdigit():
+        return 'Invalid payment link', 400
+    try:
+        upi, price = run_async(_upi_details(plan))
+    except Exception as e:
+        print(f"[UPI PAGE] {e}")
+        return 'Payment page unavailable, please use the QR in the bot.', 503
+    if not upi.get('upi_id') or not upi.get('receiver_name'):
+        return 'UPI payment is not set up. Please contact support in the bot.', 503
+    names = {"1day": "1 Day", "7day": "7 Days", "30day": "30 Days"}
+    amount = _money(price)
+    query = urllib.parse.urlencode({
+        "pa": upi['upi_id'], "pn": upi['receiver_name'], "am": amount, "cu": "INR",
+        "tn": f"Premium {names[plan]} {user}"}, quote_via=urllib.parse.quote)
+    link = "upi://pay?" + query
+    page = UPI_PAGE.format(
+        plan=names[plan], name=html.escape(upi['receiver_name']), amount=amount,
+        vpa=html.escape(upi['upi_id']), link=html.escape(link),
+        link_js=json.dumps(link)[1:-1].replace("<", "\\u003c").replace(">", "\\u003e"))
+    return page, 200, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store'}
+
+
 def _valid_signature(token: str, raw_body: bytes, signature: str) -> bool:
     secret = hashlib.sha256(token.encode()).digest()
     expected = hmac.new(secret, raw_body, hashlib.sha256).hexdigest()

@@ -136,6 +136,7 @@ class Bot(Client):
                     BotCommand("rewards", "🎁 Referral & token settings"),
                     BotCommand("forcesub", "📢 Force-subscribe channels"),
                     BotCommand("addupi", "💳 UPI details"),
+                    BotCommand("upipending", "🧾 UPI payments to check"),
                     BotCommand("setemoji", "✨ Map premium emoji"),
                     BotCommand("emojis", "✨ List premium emoji"),
                     BotCommand("ban", "🚫 Ban user"),

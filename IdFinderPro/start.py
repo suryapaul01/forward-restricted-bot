@@ -260,7 +260,7 @@ async def premium_screen(user_id):
         text = ("💎 **Go Premium**\n"
                 f"<blockquote>🆓 You're on Free · 📥 today {used}/{limit_text}</blockquote>\n"
                 + compare +
-                "\n⭐ Pay with Telegram Stars, UPI or crypto. Stars and crypto activate instantly.")
+                "\n⭐ Pay with Telegram Stars, UPI or crypto. Stars and crypto are instant; UPI starts once your UTR is checked.")
         label = "⬆️ Upgrade to Premium"
     return text, InlineKeyboardMarkup([
         [InlineKeyboardButton(label, callback_data="premium_select_plan")],
@@ -386,6 +386,8 @@ async def _admin_screen():
     total_users = await db.total_users_count()
     premium_users = len(await db.get_all_premium_users())
     codes = await db.count_redeem_codes()
+    from IdFinderPro.upi_pay import pending_count
+    upi_pending = await pending_count()
     queued = await db.db.queue.count_documents({})
     rows = [
         ("Users", str(total_users)),
@@ -394,6 +396,7 @@ async def _admin_screen():
         ("Running now", str(len(downloader.JOBS))),
         ("Queued links", str(queued)),
         ("Unused codes", str(codes)),
+        ("UPI to check", str(upi_pending)),
     ]
     text = (
         "🛠 **Admin panel**\n"
@@ -406,7 +409,7 @@ async def _admin_screen():
         "🔄 /processes · /ping · /restart · /backup\n"
         "🚫 /ban · /unban · /banlist\n"
         "✨ /setemoji · /emojis · /delemoji\n"
-        "💰 /cryptostatus · /cryptopayments"
+        "💰 /cryptostatus · /cryptopayments · 🧾 /upipending"
         "</blockquote>"
     )
     buttons = InlineKeyboardMarkup([
@@ -415,7 +418,8 @@ async def _admin_screen():
         [InlineKeyboardButton("🎁 Rewards", callback_data="rwa_menu"),
          InlineKeyboardButton("📢 Force sub", callback_data="admin_forcesub")],
         [InlineKeyboardButton("💳 UPI", callback_data="admin_upi"),
-         InlineKeyboardButton("🏠 Home", callback_data="start")],
+         InlineKeyboardButton(f"🧾 UPI payments ({upi_pending})", callback_data="uadm_list")],
+        [InlineKeyboardButton("🏠 Home", callback_data="start")],
     ])
     return text, buttons
 
@@ -544,14 +548,15 @@ async def callback_handler(client: Client, query: CallbackQuery):
         from IdFinderPro.payments_stars import stars_button
         await _edit(query, text, InlineKeyboardMarkup([
             [await stars_button(plan)],
-            [InlineKeyboardButton("🇮🇳 UPI (INR)", callback_data=f"premium_inr_{plan}")],
+            [InlineKeyboardButton("🇮🇳 UPI · scan & pay (INR)", callback_data=f"upay_qr_{plan}")],
             [InlineKeyboardButton("💰 Crypto (instant)", callback_data=f"crypto_pay_{plan}")],
             [InlineKeyboardButton("🌍 USD (manual)", callback_data=f"premium_usd_{plan}")],
             [InlineKeyboardButton("🔙 Back", callback_data="premium_select_plan")],
         ]))
 
     elif data.startswith(("premium_inr_", "premium_plan_")):
-        await _upi_payment(client, query, data.rsplit("_", 1)[-1])
+        from IdFinderPro.upi_pay import show_qr
+        await show_qr(client, query, data.rsplit("_", 1)[-1])
         return
 
     elif data.startswith("premium_usd_"):
@@ -608,11 +613,16 @@ async def callback_handler(client: Client, query: CallbackQuery):
             channels = await db.get_force_sub_channels()
             text = f"📢 **Force Subscribe**\n<blockquote>Channels: {len(channels)}/4</blockquote>\nUse /forcesub to manage them."
         elif data == "admin_upi":
+            from IdFinderPro.upi_pay import pending_count
             upi = await db.get_upi_details()
             text = ("💳 **UPI Payments**\n<blockquote>"
                     f"🏦 UPI ID: {'<code>' + esc(upi['upi_id']) + '</code>' if upi['upi_id'] else 'Not set'}\n"
-                    f"👤 Receiver: {esc(upi['receiver_name']) if upi['receiver_name'] else 'Not set'}</blockquote>\n"
-                    "Use /addupi to change them.")
+                    f"👤 Receiver: {esc(upi['receiver_name']) if upi['receiver_name'] else 'Not set'}\n"
+                    f"🧾 Waiting for a check: {await pending_count()}</blockquote>\n"
+                    "/addupi changes the UPI details · /upipending lists payments to check.")
+            back = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🧾 Payments to check", callback_data="uadm_list")],
+                [InlineKeyboardButton("🔙 Admin Panel", callback_data="admin_panel")]])
         else:
             total = await db.total_users_count()
             premium = len(await db.get_all_premium_users())
@@ -638,56 +648,6 @@ async def callback_handler(client: Client, query: CallbackQuery):
         # Not ours (other plugins answer their own buttons)
         return
 
-    try:
-        await query.answer()
-    except Exception:
-        pass
-
-
-async def _upi_payment(client, query, plan):
-    if plan not in PLAN_DAYS:
-        return await query.answer("Unknown plan", show_alert=True)
-    user_id = query.from_user.id
-    amount = await db.get_global_setting(f"pricing_{plan}", 10)
-    upi = await db.get_upi_details()
-    upi_id, receiver = upi['upi_id'], upi['receiver_name']
-    if not upi_id or not receiver:
-        return await query.answer("❌ UPI payment isn't set up yet. Contact the admin.", show_alert=True)
-
-    admin_handle = await db.get_global_setting('admin_telegram_handle', '@tataa_sumo')
-    upi_url = (f"upi://pay?pa={urllib.parse.quote(upi_id)}&pn={urllib.parse.quote(receiver)}"
-               f"&am={amount}&cu=INR&tn={user_id}")
-    note = f"User ID: {user_id}\nPlan: {_plan_name(plan)}\nAmount Paid: Rs {amount}"
-    submit_url = f"https://t.me/{admin_handle.lstrip('@')}?text={urllib.parse.quote(note)}"
-
-    text = ("💳 **UPI Payment (INR)**\n"
-            f"<blockquote>📅 <b>Plan:</b> {_plan_name(plan)}\n💰 <b>Amount:</b> ₹{amount}\n"
-            f"🏦 <b>UPI ID:</b> <code>{esc(upi_id)}</code>\n👤 <b>Receiver:</b> {esc(receiver)}\n"
-            f"🆔 <b>Reference:</b> <code>{user_id}</code></blockquote>\n"
-            "📝 **Steps**\n<blockquote expandable>1. Scan the QR or pay to the UPI ID\n"
-            f"2. Pay exactly ₹{amount}\n3. Tap Submit Payment and send the screenshot\n"
-            "4. You'll receive a redeem code → <code>/redeem CODE</code></blockquote>")
-    buttons = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📋 Copy UPI ID", copy_text=upi_id),
-         InlineKeyboardButton("📋 Copy Amount", copy_text=str(amount))],
-        [InlineKeyboardButton("✅ Submit Payment", url=submit_url)],
-        [InlineKeyboardButton("🔙 Back", callback_data=f"premium_payment_{plan}")],
-    ])
-
-    try:
-        import qrcode
-        qr = qrcode.QRCode(version=1, box_size=10, border=4)
-        qr.add_data(upi_url)
-        qr.make(fit=True)
-        image = io.BytesIO()
-        qr.make_image(fill_color="black", back_color="white").save(image, format="PNG")
-        image.name = "upi_qr.png"
-        image.seek(0)
-        await query.message.delete()
-        await client.send_photo(user_id, image, caption=text, reply_markup=buttons)
-    except Exception as e:
-        print(f"QR generation error: {e}")
-        await _edit(query, text + "\n\n⚠️ QR code unavailable, please use the UPI ID above.", buttons)
     try:
         await query.answer()
     except Exception:

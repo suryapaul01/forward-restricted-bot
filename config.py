@@ -85,3 +85,12 @@ AUTO_RESTART_HOURS = float(os.environ.get("AUTO_RESTART_HOURS", "12") or 0)
 # Public links shown in the bot
 DEVELOPER_URL = os.environ.get("DEVELOPER_URL", "https://t.me/tataa_sumo")
 SUPPORT_HANDLE = os.environ.get("SUPPORT_HANDLE", "@tataa_sumo")
+
+# Public address of this app's web server (for the "Pay with UPI app" button).
+# Set WEB_URL, e.g. https://your-app.koyeb.app. Koyeb, Render and Railway
+# addresses are picked up automatically. Empty = button hidden (QR still works).
+_domain = os.environ.get("KOYEB_PUBLIC_DOMAIN") or os.environ.get("RAILWAY_PUBLIC_DOMAIN")
+WEB_URL = (os.environ.get("WEB_URL") or os.environ.get("RENDER_EXTERNAL_URL")
+           or (f"https://{_domain}" if _domain else "")).strip().rstrip("/")
+if WEB_URL and not WEB_URL.startswith(("http://", "https://")):
+    WEB_URL = "https://" + WEB_URL

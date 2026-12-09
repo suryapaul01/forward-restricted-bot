@@ -217,12 +217,27 @@ Choose which file types to forward:
 | **30 Days** | ₹100 | ~$1.20 | Unlimited downloads |
 
 ### **Payment Methods**
-- UPI
-- Bank Transfer
-- Cryptocurrency
-- Telegram Stars
+- ⭐ Telegram Stars (instant)
+- 🇮🇳 UPI: scan the QR, send the UTR, Premium starts once the admin approves it
+- 💰 Cryptocurrency through @CryptoBot (instant)
+- 🌍 USD/USDT through the admin
 
-**Contact:** [@tataa_sumo](https://t.me/tataa_sumo) for payment details
+**Support:** [@tataa_sumo](https://t.me/tataa_sumo)
+
+## 🇮🇳 UPI payments with UTR check
+
+1. **User:** /premium → plan → **🇮🇳 UPI · scan & pay**. The bot sends a QR for the exact amount, the UPI ID, copy buttons and a **📱 Pay with UPI app** button.
+2. **User** pays, taps **✅ I've paid · send UTR** and sends the 12-digit UTR (UPI Ref No.).
+3. **Admin** gets a card with the user, plan, amount and UTR: **✅ Approve** or **❌ Reject**.
+   - Approve: the Premium days are added right away and the user gets a message.
+   - Reject: pick a reason (wrong UTR, wrong amount, not received, already used) or write your own. The user sees it, with buttons to send the UTR again, pay again or contact 💬 Support.
+4. `/upipending` (or the 🧾 button in /admin) lists the payments still waiting for a check.
+
+Setup:
+- `/addupi`: your UPI ID and receiver name.
+- `WEB_URL`: your app's public address, e.g. `https://your-app.koyeb.app`, for the **Pay with UPI app** button. Telegram buttons can't open `upi://` links, so the button opens a small page on the bot's web server (`/upi`) that launches the UPI app. Koyeb, Render and Railway addresses are found automatically. Without it the button is hidden; the QR and UPI ID still work.
+- The same UTR can't be used twice, and two admins can't approve the same payment twice.
+- Some UPI apps limit payments opened from a link or QR to personal UPI IDs. A merchant/business UPI ID works best.
 
 ---
 
@@ -687,6 +702,7 @@ The server needs free disk space of about the file size (parts are read straight
 | `ERROR_MESSAGE` | `true` | Show error details to users (`false` hides them) |
 | `FORCE_SUB_CHANNEL` | `idfinderpro` | Fallback force-sub channel username |
 | `DEVELOPER_URL` / `SUPPORT_HANDLE` | `https://t.me/tataa_sumo` / `@tataa_sumo` | Links shown in the bot |
+| `WEB_URL` | auto on Koyeb/Render/Railway | Public address of the app, for the **Pay with UPI app** button |
 
 The Crypto Pay webhook now **requires** `CRYPTO_PAY_API_TOKEN`. Without it, payment notifications are rejected.
 

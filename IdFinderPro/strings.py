@@ -72,8 +72,8 @@ Auto-sync       -        yes
 Gift days       -        yes</pre>
 💳 **How to upgrade**
 <blockquote>1. /premium → choose a plan
-2. Pay with ⭐ Telegram Stars, UPI or crypto (@CryptoBot)
-3. Stars and crypto activate instantly; UPI gives you a code → <code>/redeem CODE</code>
+2. Pay with ⭐ Telegram Stars, 🇮🇳 UPI (scan the QR) or crypto (@CryptoBot)
+3. Stars and crypto are instant. UPI: tap <b>I've paid</b>, send the 12-digit UTR, Premium starts once it's checked
 🔁 Monthly Stars subscription renews by itself: /subscription</blockquote>
 
 🎁 **Get it free**
