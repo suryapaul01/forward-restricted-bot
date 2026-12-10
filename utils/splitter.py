@@ -121,6 +121,12 @@ async def _run(cmd, timeout=1800):
     except asyncio.TimeoutError:
         proc.kill()
         raise SplitError("ffmpeg took too long")
+    except asyncio.CancelledError:  # /cancel: don't leave ffmpeg running
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        raise
     return proc.returncode, out.decode(errors="ignore"), err.decode(errors="ignore")
 
 

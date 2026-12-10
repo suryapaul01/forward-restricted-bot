@@ -160,6 +160,7 @@ class Job:
         self.cancelled = False
         self.started = time.time()
         self.task = None
+        self.finishing = False   # sending the summary: /cancel no longer interrupts
         self.acc = None
         self._dialogs_loaded = False
         self._has_session = None
@@ -376,8 +377,22 @@ def cancel_job(user_id, job_id=None) -> bool:
     job = active_job(user_id)
     if not job or (job_id and job.id != job_id):
         return False
+    first = not job.cancelled
     job.cancelled = True
+    # Stop right now. The progress callback alone only runs between 1 MB chunks,
+    # so a slow chunk, a reconnect, a flood wait (pyrogram sleeps up to 60s inside
+    # download_media) or an ffmpeg split kept going long after /cancel.
+    # Cancelling the task interrupts whatever it is waiting on.
+    if first and not job.finishing and job.task and not job.task.done():
+        job.task.cancel()
     return True
+
+
+def _uncancel():
+    """Clear our own task.cancel() so the summary and cleanup can still run."""
+    task = asyncio.current_task()
+    if task is not None and hasattr(task, "uncancel") and task.cancelling():
+        task.uncancel()
 
 
 def start_job(bot: Client, link_msg: types.Message, link: PostLink) -> Job:
@@ -570,9 +585,10 @@ async def _run_job(job: Job):
 
                 try:
                     result = await _process_message(job, msg_id)
-                except (Cancelled, pyrogram.StopTransmission):
-                    if limit is not None:
-                        await db.refund_download(job.user_id)
+                except (Cancelled, pyrogram.StopTransmission, asyncio.CancelledError) as e:
+                    if isinstance(e, asyncio.CancelledError) and not job.cancelled:
+                        raise  # the bot is shutting down: keep the progress
+                    _uncancel()
                     raise Cancelled()
                 except JobAbort:
                     if limit is not None:
@@ -605,11 +621,15 @@ async def _run_job(job: Job):
                 await job.save_state()
                 await job.refresh()
     except asyncio.CancelledError:
-        # The process is shutting down: keep the saved progress so the batch resumes.
-        interrupted = True
-        raise
+        if not job.cancelled:
+            # The process is shutting down: keep the saved progress so the batch resumes.
+            interrupted = True
+            raise
+        _uncancel()  # stopped by /cancel
+        await _refund_reserved(job)
     except Cancelled:
         job.cancelled = True
+        await _refund_reserved(job)
     except JobAbort as e:
         job.abort_text = str(e)
     except Exception as e:
@@ -617,7 +637,20 @@ async def _run_job(job: Job):
         print(f"[JOB {job.id}] crashed: {e!r}")
     finally:
         if not interrupted:
+            job.finishing = True
             await _finish(job)
+
+
+async def _refund_reserved(job: Job):
+    """A post was counted against the daily limit but not delivered (cancelled)."""
+    if job.reserved_id is None:
+        return
+    job.reserved_id = None
+    if job.count_limit and not is_admin(job.user_id):
+        try:
+            await db.refund_download(job.user_id)
+        except Exception as e:
+            print(f"[JOB {job.id}] refund failed: {e!r}")
 
 
 async def _finish(job: Job):
